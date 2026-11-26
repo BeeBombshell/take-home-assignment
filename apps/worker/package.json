@@ -7,9 +7,18 @@
     "start": "tsx src/index.ts",
     "build": "tsc -p tsconfig.json",
     "test": "vitest run",
+    "test:integration": "tsx --test test/extraction.integration.ts",
     "lint": "eslint src test"
   },
   "dependencies": {
-    "tsx": "^4.20.0"
+    "@anthropic-ai/sdk": "^1.14.0",
+    "@lomi/contracts": "workspace:*",
+    "@lomi/core": "workspace:*",
+    "@lomi/db": "workspace:*",
+    "bullmq": "^6.7.10",
+    "ioredis": "^6.1.0",
+    "pino": "^10.4.0",
+    "tsx": "^4.20.0",
+    "unpdf": "^2.2.3"
   }
 }

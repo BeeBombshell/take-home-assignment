@@ -20,7 +20,7 @@ COPY . .
 
 FROM workspace AS backend
 ENV FIXTURES_DIR=/app/fixtures
-RUN pnpm build --filter=@lomi/api
+RUN pnpm build --filter=@lomi/api --filter=@lomi/worker
 
 FROM workspace AS web
 RUN pnpm build --filter=@lomi/web

@@ -1,3 +1,15 @@
+export { normalize, validateEvidence, validateExtractedFields } from './evidence.js'
+export type { ExtractedField } from './evidence.js'
+
+export function extractionJobOptions(versionId: string, attempt: number) {
+  return {
+    jobId: `extract:${versionId}:${attempt + 1}`,
+    attempts: 1,
+    removeOnComplete: true,
+    removeOnFail: true,
+  }
+}
+
 const pdfMagic = new TextEncoder().encode('%PDF-')
 export const maxPdfBytes = 10 * 1024 * 1024
 

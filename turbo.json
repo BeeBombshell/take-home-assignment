@@ -13,6 +13,10 @@
       "dependsOn": ["^build", "@lomi/db#generate"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/tsconfig.base.json"]
     },
+    "@lomi/worker#test": {
+      "dependsOn": ["^build", "@lomi/db#generate"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/tsconfig.base.json", "$TURBO_ROOT$/fixtures/**"]
+    },
     "lint": {
       "dependsOn": ["@lomi/db#generate"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/eslint.config.mjs"]

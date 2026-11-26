@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { extractionJobOptions } from '@lomi/core'
+import { createDatabase } from '@lomi/db'
+import { Queue } from 'bullmq'
+import { Redis } from 'ioredis'
+import pino from 'pino'
+import { claimVersion, persistExtraction, renewLease } from '../src/extraction-store.js'
+import { startExtractionWorker } from '../src/extraction-worker.js'
+import { createAnthropicProvider } from '../src/provider.js'
+import { fakeProvider, fixtureCases, invoiceFields, readExpectedFields, readPdf } from './fixture-cases.js'
+
+async function until(condition: () => Promise<boolean>, message: string) {
+  const deadline = Date.now() + 10_000
+  do {
+    if (await condition()) return
+    await delay(50)
+  } while (Date.now() < deadline)
+  assert.fail(message)
+}
+
+test('Phase 3 worker on a fresh, dedicated Compose database and queue', async (t) => {
+  const db = createDatabase()
+  const redisUrl = process.env.REDIS_URL
+  assert.ok(redisUrl, 'REDIS_URL is required')
+  const connection = new Redis(redisUrl)
+  const queue = new Queue<{ versionId: string }>('extraction', { connection })
+  const expectedFields = await readExpectedFields()
+  const logger = pino({ level: 'silent' })
+  const invoice = await readPdf('invoice-001.pdf')
+  const revised = await readPdf('invoice-001.v2.pdf')
+  const run = { model: 'fake', prompt: 'test prompt', rawResponse: 'test response' }
+
+  async function makeDocument(...pdfs: Uint8Array<ArrayBuffer>[]) {
+    return db.document.create({
+      data: {
+        type: 'invoice',
+        title: 'Integration test',
+        versions: { create: pdfs.map((pdf, index) => ({ pdf, versionNo: index + 1 })) },
+      },
+      include: { versions: { orderBy: { versionNo: 'asc' } } },
+    })
+  }
+
+  function readVersion(id: string) {
+    return db.documentVersion.findUniqueOrThrow({
+      where: { id },
+      include: { extractionRuns: true, values: true },
+    })
+  }
+
+  try {
+    assert.equal(await db.documentVersion.count({ where: { status: 'queued' } }), 3)
+    assert.equal(await db.documentVersion.count(), 3)
+    await queue.waitUntilReady()
+
+    await t.test('rejects duplicate claims and rolls back both stale terminal outcomes', async () => {
+      const { versions: [{ id }] } = await makeDocument(invoice)
+      const claims = await Promise.all([claimVersion(db, id), claimVersion(db, id)])
+      const claimed = claims.filter((claim) => claim !== undefined)
+      assert.equal(claimed.length, 1)
+      const [old] = claimed
+      assert.equal(old.attempt, 1)
+      assert.equal(await renewLease(db, old), 1)
+      await db.$executeRaw`UPDATE document_versions SET lease_expires_at = now() - interval '1 second' WHERE id = ${id}::uuid`
+
+      const result = {
+        status: 'extracted' as const,
+        parsedText: 'test text',
+        values: [{ fieldKey: 'vendor_name', value: 'test text', evidenceQuote: 'test text', gapReason: null }],
+      }
+      assert.equal(await renewLease(db, old), 0)
+      assert.equal(await persistExtraction(db, old, run, result), false)
+      assert.equal(await persistExtraction(db, old, run, { status: 'failed', error: 'stale error' }), false)
+      const expired = await readVersion(id)
+      assert.equal(expired.status, 'extracting')
+      assert.equal(expired.error, null)
+      assert.equal(expired.parsedText, null)
+      assert.deepEqual(expired.values, [])
+      assert.deepEqual(expired.extractionRuns, [])
+
+      await db.documentVersion.update({ where: { id }, data: { status: 'queued' } })
+      const current = await claimVersion(db, id)
+      assert.ok(current)
+      assert.equal(current.attempt, 2)
+      assert.equal(await persistExtraction(db, old, run, result), false)
+      await db.extractedValue.create({ data: { versionId: id, fieldKey: 'vendor_name', value: 'keep me' } })
+      assert.equal(await persistExtraction(db, current, run, result), true)
+      const finished = await readVersion(id)
+      assert.deepEqual(finished.values.map(({ value }) => value), ['keep me'])
+      assert.deepEqual(finished.extractionRuns.map(({ attempt }) => attempt), [2])
+      await assert.rejects(db.extractionRun.create({ data: { versionId: id, attempt: 2, ...run } }), { code: 'P2002' })
+    })
+
+    await t.test('discovers seeded PDFs and hands off after an out-of-order delivery', async () => {
+      const worker = startExtractionWorker({
+        db, redisUrl, expectedFields, logger,
+        provider: {
+          model: 'fake',
+          extract(prompt) {
+            const fields = prompt.includes('market_report')
+              ? fixtureCases[3].fields
+              : prompt.includes('this lease') ? fixtureCases[2].fields : invoiceFields
+            return fakeProvider(fields).extract(prompt)
+          },
+        },
+      })
+      try {
+        await worker.ready
+        const seeds = await db.documentVersion.findMany({
+          where: { document: { manifestId: { not: null } } },
+          select: { id: true },
+        })
+        await until(async () => (await Promise.all(seeds.map(({ id }) => readVersion(id))))
+          .every(({ status, extractionRuns }) => status === 'extracted' && extractionRuns.length === 1),
+        'Seeded versions did not extract')
+
+        const { versions: [first, next] } = await makeDocument(invoice, revised)
+        const nextOptions = extractionJobOptions(next.id, next.attempt)
+        assert.equal(nextOptions.jobId, `extract:${next.id}:1`)
+        const earlyJob = await queue.add('extract', { versionId: next.id }, nextOptions)
+        assert.deepEqual(earlyJob.data, { versionId: next.id })
+        assert.equal(earlyJob.opts.attempts, 1)
+        await until(async () => !(await queue.getJob(nextOptions.jobId)), 'Out-of-order job did not complete')
+        assert.equal((await readVersion(next.id)).attempt, 0)
+        await queue.add('extract', { versionId: first.id }, extractionJobOptions(first.id, first.attempt))
+        await until(async () => (await readVersion(next.id)).status === 'extracted', 'Next version did not extract')
+
+        const [original, current] = await Promise.all([readVersion(first.id), readVersion(next.id)])
+        for (const version of [original, current]) {
+          assert.equal(version.status, 'extracted')
+          assert.equal(version.attempt, 1)
+          assert.equal(version.extractionRuns.length, 1)
+          assert.equal(version.extractionRuns[0].model, 'fake')
+          assert.ok(version.extractionRuns[0].prompt?.includes(version.parsedText ?? 'invalid'))
+          assert.equal(version.extractionRuns[0].rawResponse, JSON.stringify({ fields: invoiceFields }))
+          assert.equal(version.values.length, expectedFields.invoice.length)
+          assert.ok(version.values.every(({ reviewState, carriedOver, previousValueId }) =>
+            reviewState === 'pending' && !carriedOver && previousValueId === null))
+        }
+        assert.ok(original.values.every(({ gapReason }) => gapReason === null))
+        assert.deepEqual(current.values.filter(({ gapReason }) => gapReason !== null)
+          .map(({ fieldKey, value, gapReason }) => [fieldKey, value, gapReason]).sort(), [
+          ['due_date', null, 'evidence_not_in_text'],
+          ['total_amount', null, 'evidence_not_in_text'],
+        ])
+      } finally {
+        await worker.close()
+      }
+    })
+
+    await t.test('records PDF and missing-key failures and advances after a failed version', async () => {
+      const { versions: [broken, next] } = await makeDocument(Buffer.from('%PDF-1.4\ninvalid'), invoice)
+      const worker = startExtractionWorker({
+        db, redisUrl, expectedFields, logger, provider: createAnthropicProvider('', 'test-model'),
+      })
+      try {
+        await worker.ready
+        await until(async () => (await readVersion(next.id)).status === 'failed', 'Failed version did not hand off')
+        const [brokenVersion, nextVersion] = await Promise.all([readVersion(broken.id), readVersion(next.id)])
+        assert.equal(brokenVersion.status, 'failed')
+        assert.equal(brokenVersion.extractionRuns[0].prompt, null)
+        assert.ok(brokenVersion.error)
+        assert.equal(nextVersion.error, 'ANTHROPIC_API_KEY is required for extraction')
+        assert.ok(nextVersion.extractionRuns[0].prompt)
+        for (const version of [brokenVersion, nextVersion]) {
+          assert.equal(version.extractionRuns.length, 1)
+          assert.equal(version.extractionRuns[0].error, version.error)
+          assert.equal(version.extractionRuns[0].rawResponse, null)
+          assert.deepEqual(version.values, [])
+        }
+      } finally {
+        await worker.close()
+      }
+    })
+  } finally {
+    await Promise.all([queue.close(), db.$disconnect()])
+    connection.disconnect()
+  }
+})

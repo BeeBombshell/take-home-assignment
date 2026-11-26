@@ -85,7 +85,7 @@ test('Phase 2 document API on a fresh Compose project', async (t) => {
     assert.equal(version.versionNo, 2)
     assert.equal(version.status, 'queued')
 
-    const jobKey = `bull:extraction:extract:${version.id}:0`
+    const jobKey = `bull:extraction:extract:${version.id}:1`
     const [payload, options] = compose('exec', '-T', 'redis', 'redis-cli', 'HMGET', jobKey, 'data', 'opts').split('\n')
     assert.deepEqual(JSON.parse(payload), { versionId: version.id })
     assert.equal(JSON.parse(options).attempts, 1)

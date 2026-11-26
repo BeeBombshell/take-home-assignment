@@ -68,6 +68,8 @@ services:
     environment:
       DATABASE_URL: *database-url
       REDIS_URL: redis://redis:6379
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-haiku-4-5-20251001}
     ports:
       - '127.0.0.1:${WORKER_PORT:-3002}:3002'
     depends_on:

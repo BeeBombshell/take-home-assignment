@@ -66,7 +66,7 @@ export function createApp({ db, documentTypes, enqueue, logger }: AppDependencie
 
     try {
       await db.documentVersion.updateMany({
-        where: { id: version.id, attempt },
+        where: { id: version.id, attempt, status: 'queued' },
         data: { enqueuedAt: new Date() },
       })
     } catch (err) {

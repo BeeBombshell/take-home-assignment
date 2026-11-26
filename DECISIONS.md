@@ -71,3 +71,21 @@ The nullable unique `documents.manifest_id` identifies seeded documents and pres
 Phase 3 must discover seeded queued rows in Postgres at worker startup and schedule them for extraction. The Phase 4 reconciler will take over ongoing recovery. Until extraction is wired, Phase 2 keeps the fixtures and uploads queued.
 
 Run `pnpm --filter @lomi/api test:integration` after `pnpm build` against a fresh, disposable Compose project. The test uploads PDFs, creates review-state sample rows to verify progress, temporarily stops Redis, and reruns the migration service.
+
+## Phase 3 extraction claims and handoff
+
+Only the Postgres claim increments the durable attempt. Every producer names the Redis job `extract:<versionId>:<attempt+1>`, using the attempt currently stored in Postgres. Phase 4's retry endpoint must leave the attempt unchanged when re-queuing. The payload contains only the version ID and BullMQ gets one attempt. The worker runs two jobs concurrently. Its claim atomically changes a queued version to extracting only if no lower version for that document is queued or extracting.
+
+Postgres starts a 30-second lease on claim, and the worker renews it every 10 seconds. The claim's attempt identifies its owner. Heartbeats and final writes require the matching attempt, extracting status, and an unexpired lease. The success and failure transactions fence the status update first and roll back if it updates zero rows. Success writes parsed text and pending rows, ignoring conflicts on the version and field key. Both outcomes write a run with a unique version and attempt. Phase 5 has an explicit insertion point inside the transaction for carry-over.
+
+Startup discovery enqueues eligible queued heads from Postgres. After a terminal commit, the worker attempts to enqueue the lowest queued version for the document and logs enqueue failures. BullMQ removes jobs when they finish. After a skipped job has been removed, the worker checks if the version is now eligible, which closes the race where a predecessor's enqueue meets an out-of-order job still active under the same ID. Periodic reconciliation and stale-lease recovery are Phase 4 work. At higher volume, measure startup discovery and claim query plans before adding batching or indexes.
+
+## Phase 3 PDF parsing, Anthropic, and gaps
+
+Use unpdf's bundled PDF.js build for Node text extraction in the Debian image. Read pages in order and preserve text item line endings and page boundaries. Everything after parsing uses only the claimed version's parsed text. Reject empty text and text over 80,000 JavaScript string code units before calling Anthropic. This limits model input while preserving the full accepted source for evidence. Image-only PDFs need OCR in a later phase.
+
+Set `ANTHROPIC_API_KEY` and, if needed, `ANTHROPIC_MODEL` before starting Compose. The default is `claude-haiku-4-5-20251001`, which accepts temperature 0 and forced tool use. The provider uses a 75-second deadline across the SDK call and at most two SDK retries for 429/5xx responses. The worker records a missing key as a visible failure and keeps processing. Delimit each document with a fresh marker and instruct the model to treat its contents as untrusted data. Store the exact prompt, the response JSON when available, and the failure message in Postgres. At higher volume, revisit input budgets, prompt/response retention, and provider rate limits.
+
+Validate the quote against normalized source text, and validate the value against the normalized quote. Both checks are case-sensitive exact substring searches after NFKC and whitespace normalization. Store accepted strings as supplied. Ignore fields outside the manifest and use the first response for a duplicate field. Missing or invalid entries produce a pending gap with a reason. The market report fixture omits median household income, so the expected result includes that gap.
+
+Run the worker integration test against a fresh, disposable Compose project with the normal worker stopped. Build the backend image, start Postgres and Redis, and run the migration and seed service. Then run `docker compose run --rm --no-deps worker pnpm --filter @lomi/worker test:integration` in the same project. The test uses the real fixture PDFs, Postgres, and Redis with a fake provider.

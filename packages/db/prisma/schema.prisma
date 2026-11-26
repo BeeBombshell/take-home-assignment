@@ -73,7 +73,7 @@ model ExtractionRun {
   createdAt   DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
   version     DocumentVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
 
-  @@index([versionId])
+  @@unique([versionId, attempt])
   @@map("extraction_runs")
 }
 

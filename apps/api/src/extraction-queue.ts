@@ -1,3 +1,4 @@
+import { extractionJobOptions } from '@lomi/core'
 import { Queue } from 'bullmq'
 import { Redis } from 'ioredis'
 
@@ -34,10 +35,7 @@ export function createExtractionQueue(redisUrl: string) {
           await queue.waitUntilReady()
           if (timedOut) return
 
-          await queue.add('extract', { versionId }, {
-            jobId: `extract:${versionId}:${attempt}`,
-            attempts: 1,
-          })
+          await queue.add('extract', { versionId }, extractionJobOptions(versionId, attempt))
         }
         await Promise.race([enqueue(), deadline])
       } finally {
