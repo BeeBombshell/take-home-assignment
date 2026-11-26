@@ -1,0 +1,113 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum DocumentVersionStatus {
+  queued
+  extracting
+  extracted
+  failed
+
+  @@map("document_version_status")
+}
+
+enum ReviewState {
+  pending
+  approved
+  corrected
+
+  @@map("review_state")
+}
+
+enum ReviewAction {
+  approve
+  correct
+
+  @@map("review_action")
+}
+
+model Document {
+  id        String            @id @default(uuid())
+  type      String
+  title     String
+  createdAt DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  versions  DocumentVersion[]
+
+  @@map("documents")
+}
+
+model DocumentVersion {
+  id             String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  documentId     String                @map("document_id")
+  versionNo      Int                   @map("version_no")
+  pdf            Bytes                 @db.ByteA
+  parsedText     String?               @map("parsed_text")
+  status         DocumentVersionStatus @default(queued)
+  error          String?
+  attempt        Int                   @default(0)
+  enqueuedAt     DateTime?             @map("enqueued_at") @db.Timestamptz(3)
+  leaseExpiresAt DateTime?             @map("lease_expires_at") @db.Timestamptz(3)
+  createdAt      DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  document       Document              @relation(fields: [documentId], references: [id], onDelete: Restrict)
+  extractionRuns ExtractionRun[]
+  values         ExtractedValue[]
+
+  @@unique([documentId, versionNo])
+  @@map("document_versions")
+}
+
+model ExtractionRun {
+  id          String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  versionId   String          @map("version_id") @db.Uuid
+  prompt      String?
+  rawResponse String?         @map("raw_response")
+  model       String
+  attempt     Int
+  error       String?
+  createdAt   DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  version     DocumentVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
+
+  @@index([versionId])
+  @@map("extraction_runs")
+}
+
+model ExtractedValue {
+  id              String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  versionId       String           @map("version_id") @db.Uuid
+  fieldKey        String           @map("field_key")
+  value           String?
+  evidenceQuote   String?          @map("evidence_quote")
+  gapReason       String?          @map("gap_reason")
+  reviewState     ReviewState      @default(pending) @map("review_state")
+  carriedOver     Boolean          @default(false) @map("carried_over")
+  previousValueId String?          @map("previous_value_id") @db.Uuid
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  version         DocumentVersion  @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  previousValue   ExtractedValue?  @relation("PreviousValue", fields: [previousValueId], references: [id], onDelete: Restrict)
+  nextValues      ExtractedValue[] @relation("PreviousValue")
+  reviews         Review[]
+
+  @@unique([versionId, fieldKey])
+  @@map("extracted_values")
+}
+
+model Review {
+  id                  String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  valueId             String         @map("value_id") @db.Uuid
+  action              ReviewAction
+  correctedValue      String?        @map("corrected_value")
+  note                String?
+  carriedFromReviewId String?        @map("carried_from_review_id") @db.Uuid
+  createdAt           DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  value               ExtractedValue @relation(fields: [valueId], references: [id], onDelete: Restrict)
+  carriedFromReview   Review?        @relation("CarriedReview", fields: [carriedFromReviewId], references: [id], onDelete: Restrict)
+  carriedReviews      Review[]       @relation("CarriedReview")
+
+  @@index([valueId, createdAt])
+  @@map("reviews")
+}
