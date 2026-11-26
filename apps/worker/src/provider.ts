@@ -1,93 +1,83 @@
-import Anthropic from '@anthropic-ai/sdk'
+import type { ProviderOutput } from '@lomi/core'
+import { extractWithAnthropic } from './providers/anthropic.js'
+import { extractWithGemini } from './providers/gemini.js'
+import { extractWithOpenAI } from './providers/openai.js'
+import { callProvider, ProviderError, redactSecret } from './providers/shared.js'
+import type { ProviderAdapter, ProviderSettings } from './providers/shared.js'
 
-export type ExtractionProvider = {
-  model: string
-  extract(prompt: string): Promise<{ rawResponse: string; toolInput: unknown }>
+export { ProviderError }
+
+export type ProviderMetadata = { provider: string; model: string; temperature: number | null }
+
+export type ExtractionProvider = ProviderMetadata & {
+  extract(prompt: string): Promise<{ output: ProviderOutput; rawResponse: string | null }>
 }
 
-export class ProviderError extends Error {
-  constructor(message: string, readonly rawResponse: string | null = null, options?: ErrorOptions) {
-    super(message, options)
+export const providerKeyNames = {
+  anthropic: 'ANTHROPIC_API_KEY',
+  openai: 'OPENAI_API_KEY',
+  gemini: 'GEMINI_API_KEY',
+} as const
+
+export function redactProviderKeys(message: string, env: NodeJS.ProcessEnv) {
+  for (const keyName of Object.values(providerKeyNames)) {
+    const key = env[keyName]?.trim()
+    if (key) message = redactSecret(message, key)
   }
+  return message
 }
 
-const timeoutMs = 75_000
-const toolName = 'record_document_fields'
+const adapters: Record<keyof typeof providerKeyNames, ProviderAdapter> = {
+  anthropic: extractWithAnthropic,
+  openai: extractWithOpenAI,
+  gemini: extractWithGemini,
+}
 
-export function createAnthropicProvider(apiKey: string | undefined, model: string | undefined): ExtractionProvider {
-  const client = apiKey?.trim() ? new Anthropic({
-    apiKey,
-    timeout: timeoutMs,
-    maxRetries: 2,
-    middleware: [async (context, next) => {
-      let response: Response
-      try {
-        response = await next(context)
-      } catch (err) {
-        // Transport errors fail the extraction. The SDK retries only transient HTTP statuses.
-        throw new ProviderError('Anthropic connection failed', null, { cause: err })
-      }
-      if (response.ok || response.status === 429 || response.status >= 500) return response
-      const headers = new Headers(response.headers)
-      headers.set('x-should-retry', 'false')
-      return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
-    }],
-  }) : null
+function isProvider(value: string): value is keyof typeof providerKeyNames {
+  return Object.hasOwn(providerKeyNames, value)
+}
 
+export function readProviderConfiguration(env: NodeJS.ProcessEnv):
+  | { metadata: ProviderMetadata; error: string }
+  | { metadata: ProviderMetadata; settings: ProviderSettings; adapter: ProviderAdapter } {
+  const provider = env.LLM_PROVIDER?.trim()
+  const model = env.LLM_MODEL?.trim()
+  const configuredTemperature = env.LLM_TEMPERATURE?.trim() || '0'
+  const temperature = configuredTemperature === 'omit' ? null : Number(configuredTemperature)
+  const validTemperature = temperature === null || (Number.isFinite(temperature) && temperature >= 0 && temperature <= 2)
+  const maxOutputTokens = Number(env.LLM_MAX_OUTPUT_TOKENS?.trim() || '8192')
+  const metadata = {
+    provider: provider && isProvider(provider) ? provider : provider ? '(invalid)' : '(unconfigured)',
+    model: model || '(unconfigured)',
+    temperature: validTemperature ? temperature : null,
+  }
+
+  if (!provider) return { metadata, error: 'LLM_PROVIDER is required for extraction' }
+  if (!isProvider(provider)) return { metadata, error: 'Unknown LLM_PROVIDER. Use anthropic, openai, or gemini.' }
+  if (!model) return { metadata, error: 'LLM_MODEL is required for extraction' }
+
+  const keyName = providerKeyNames[provider]
+  const apiKey = env[keyName]?.trim()
+  if (!apiKey) return { metadata, error: `${keyName} is required for extraction` }
+  if (!validTemperature) {
+    return { metadata, error: 'LLM_TEMPERATURE must be a number from 0 to 2 or omit' }
+  }
+  if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1) {
+    return { metadata, error: 'LLM_MAX_OUTPUT_TOKENS must be a positive integer' }
+  }
+
+  return { metadata, settings: { apiKey, model, temperature, maxOutputTokens }, adapter: adapters[provider] }
+}
+
+export function createExtractionProvider(
+  configuration: ReturnType<typeof readProviderConfiguration>,
+  fetch: typeof globalThis.fetch = globalThis.fetch,
+): ExtractionProvider {
   return {
-    model: model?.trim() || '(unconfigured)',
+    ...configuration.metadata,
     async extract(prompt) {
-      if (!client) throw new ProviderError('ANTHROPIC_API_KEY is required for extraction')
-      if (!model?.trim()) throw new ProviderError('ANTHROPIC_MODEL is required for extraction')
-
-      const deadline = AbortSignal.timeout(timeoutMs)
-      try {
-        // The SDK's current types omit temperature, which the configured Haiku model accepts.
-        const request = {
-          model: model.trim(),
-          max_tokens: 2500,
-          temperature: 0,
-          messages: [{ role: 'user', content: prompt }],
-          tools: [{
-            name: toolName,
-            description: 'Report each requested field with a verbatim value and supporting quote, or a missing reason.',
-            input_schema: {
-              type: 'object',
-              additionalProperties: false,
-              required: ['fields'],
-              properties: {
-                fields: {
-                  type: 'array',
-                  items: {
-                    type: 'object',
-                    additionalProperties: false,
-                    required: ['field', 'value', 'quote', 'reason'],
-                    properties: {
-                      field: { type: 'string' },
-                      value: { type: ['string', 'null'] },
-                      quote: { type: ['string', 'null'] },
-                      reason: { type: ['string', 'null'] },
-                    },
-                  },
-                },
-              },
-            },
-          }],
-          tool_choice: { type: 'tool', name: toolName, disable_parallel_tool_use: true },
-        } satisfies Anthropic.MessageCreateParamsNonStreaming & { temperature: 0 }
-        const response = await client.messages.create(request, { signal: deadline })
-        const tool = response.content.find((item) => item.type === 'tool_use' && item.name === toolName)
-        return { rawResponse: JSON.stringify(response), toolInput: tool?.type === 'tool_use' ? tool.input : undefined }
-      } catch (err) {
-        if (deadline.aborted || err instanceof Anthropic.APIConnectionTimeoutError) {
-          throw new ProviderError('Anthropic extraction timed out after 75 seconds')
-        }
-        if (err instanceof Anthropic.APIError) {
-          const status = err.status ? ` (HTTP ${err.status})` : ''
-          throw new ProviderError(`Anthropic request failed${status}: ${err.message}`, JSON.stringify(err.error) ?? null)
-        }
-        throw err
-      }
+      if ('error' in configuration) throw new ProviderError(configuration.error)
+      return callProvider(configuration.adapter, configuration.settings, prompt, fetch)
     },
   }
 }

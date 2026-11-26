@@ -1,5 +1,7 @@
 export { normalize, validateEvidence, validateExtractedFields } from './evidence.js'
 export type { ExtractedField } from './evidence.js'
+export { parseExtractionOutput, responseJsonSchema } from './extraction-output.js'
+export type { ExtractionOutput, ProviderOutput } from './extraction-output.js'
 
 export function extractionJobOptions(versionId: string, attempt: number) {
   return {

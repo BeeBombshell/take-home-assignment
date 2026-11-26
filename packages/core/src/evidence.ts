@@ -17,36 +17,24 @@ export type ExtractedField = {
   gapReason: string | null
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
 export function validateExtractedFields(
   parsedText: string,
   expectedKeys: readonly string[],
-  toolInput: unknown,
+  output: ExtractionOutput,
 ): ExtractedField[] {
   const expected = new Set(expectedKeys)
-  const output = isRecord(toolInput) && Array.isArray(toolInput.fields) ? toolInput.fields : null
-  const firstByKey = new Map<string, Record<string, unknown>>()
-  for (const item of output ?? []) {
-    if (isRecord(item) && typeof item.field === 'string' && expected.has(item.field) && !firstByKey.has(item.field)) {
-      firstByKey.set(item.field, item)
-    }
+  const firstByKey = new Map<string, ExtractionOutput['fields'][number]>()
+  for (const item of output.fields) {
+    if (expected.has(item.field_key) && !firstByKey.has(item.field_key)) firstByKey.set(item.field_key, item)
   }
   return [...expected].map((fieldKey) => {
     const gap = (gapReason: string): ExtractedField => ({ fieldKey, value: null, evidenceQuote: null, gapReason })
-    if (!output) return gap('invalid_model_output')
     const field = firstByKey.get(fieldKey)
     if (!field) return gap('field_not_returned')
-    const { value, quote, reason } = field
-    if ((quote != null && typeof quote !== 'string') || (reason != null && typeof reason !== 'string')) {
-      return gap('invalid_model_output')
-    }
-    if (value === null || (typeof value === 'string' && !normalize(value))) {
+    const { value, evidence_quote: quote, reason_if_missing: reason } = field
+    if (value === null || !normalize(value)) {
       return gap(reason && normalize(reason) ? `missing_value: ${reason}` : 'missing_value')
     }
-    if (typeof value !== 'string') return gap('invalid_model_output')
     const evidenceQuote = quote ?? ''
     const evidence = validateEvidence(parsedText, evidenceQuote)
     if (!evidence.ok) return gap(evidence.reason)
@@ -54,3 +42,4 @@ export function validateExtractedFields(
     return { fieldKey, value, evidenceQuote, gapReason: null }
   })
 }
+import type { ExtractionOutput } from './extraction-output.js'

@@ -8,15 +8,18 @@
     "build": "tsc -p tsconfig.json",
     "test": "vitest run",
     "test:integration": "tsx --test test/extraction.integration.ts",
+    "smoke:llm": "turbo run build --filter=@lomi/core --filter=@lomi/contracts --output-logs=errors-only && tsx ../../scripts/smoke-llm.ts",
     "lint": "eslint src test"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.14.0",
+    "@anthropic-ai/sdk": "1.14.0",
+    "@google/genai": "3.6.1",
     "@lomi/contracts": "workspace:*",
     "@lomi/core": "workspace:*",
     "@lomi/db": "workspace:*",
     "bullmq": "^6.7.10",
     "ioredis": "^6.1.0",
+    "openai": "7.65.0",
     "pino": "^10.4.0",
     "tsx": "^4.20.0",
     "unpdf": "^2.2.3"

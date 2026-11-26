@@ -13,7 +13,7 @@ export async function readExpectedFields() {
 }
 
 function present(field: string, value: string, quote: string) {
-  return { field, value, quote, reason: null }
+  return { field_key: field, value, evidence_quote: quote, reason_if_missing: null }
 }
 
 export const invoiceFields = [
@@ -25,7 +25,7 @@ export const invoiceFields = [
 ]
 
 const revisedInvoiceFields = [
-  ...invoiceFields.filter(({ field }) => field !== 'due_date' && field !== 'total_amount'),
+  ...invoiceFields.filter(({ field_key: field }) => field !== 'due_date' && field !== 'total_amount'),
   present('due_date', '2025-11-13', 'Due Date: 2025-11-13'),
   present('total_amount', '$6,126.45', 'Total Due: $6,126.45'),
 ]
@@ -44,7 +44,7 @@ const marketFields = [
   present('vacancy_rate', '4.2%', 'third quarter. The overall vacancy rate declined to 4.2%, down from'),
   present('average_rent_1br', '$1,985', 'Average asking rent for a one-bedroom unit reached $1,985 per month,'),
   present('year_over_year_rent_growth', '3.8%', 'a year-over-year increase of 3.8%. Two-bedroom units averaged $2,540'),
-  { field: 'median_household_income', value: null, quote: null, reason: 'The report does not state median household income.' },
+  { field_key: 'median_household_income', value: null, evidence_quote: null, reason_if_missing: 'The report does not state median household income.' },
 ]
 
 export const fixtureCases = [
@@ -56,10 +56,10 @@ export const fixtureCases = [
 
 export function fakeProvider(fields: readonly unknown[]): ExtractionProvider {
   return {
-    model: 'fake',
+    provider: 'fake', model: 'fake', temperature: null,
     async extract() {
-      const toolInput = { fields }
-      return { toolInput, rawResponse: JSON.stringify(toolInput) }
+      const value = { fields }
+      return { output: { kind: 'object', value }, rawResponse: JSON.stringify(value) }
     },
   }
 }

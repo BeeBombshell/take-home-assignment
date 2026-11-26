@@ -67,7 +67,9 @@ model ExtractionRun {
   versionId   String          @map("version_id") @db.Uuid
   prompt      String?
   rawResponse String?         @map("raw_response")
+  provider    String
   model       String
+  temperature Float?
   attempt     Int
   error       String?
   createdAt   DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)

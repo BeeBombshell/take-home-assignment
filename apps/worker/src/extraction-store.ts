@@ -2,6 +2,7 @@ import type { ExtractedField } from '@lomi/core'
 import { Prisma } from '@lomi/db'
 import type { PrismaClient } from '@lomi/db'
 import type { RunDiagnostics } from './extract.js'
+import type { ProviderMetadata } from './provider.js'
 
 type ClaimedVersion = {
   id: string
@@ -61,7 +62,7 @@ class StaleClaim extends Error {}
 export async function persistExtraction(
   db: PrismaClient,
   version: ClaimedVersion,
-  run: RunDiagnostics & { model: string },
+  run: RunDiagnostics & ProviderMetadata,
   result: ExtractionResult,
 ) {
   try {
@@ -95,7 +96,9 @@ export async function persistExtraction(
         data: {
           prompt: run.prompt,
           rawResponse: run.rawResponse,
+          provider: run.provider,
           model: run.model,
+          temperature: run.temperature,
           error,
           versionId: version.id,
           attempt: version.attempt,

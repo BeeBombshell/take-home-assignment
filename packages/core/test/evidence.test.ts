@@ -13,14 +13,13 @@ test('normalizes compatibility characters and collapses whitespace', () => {
 test('writes one result per expected field and uses only its first model entry', () => {
   const fields = validateExtractedFields(
     'Amount: ＄１００\nCurrency: USD\nItem: Box',
-    ['amount', 'currency', 'item', 'missing', 'malformed'],
+    ['amount', 'currency', 'item', 'missing'],
     { fields: [
-      { field: 'amount', value: '＄１００', quote: 'Amount: ＄１００' },
-      { field: 'currency', value: 'usd', quote: 'Currency: USD' },
-      { field: 'currency', value: 'USD', quote: 'Currency: USD' },
-      { field: 'item', value: '\t', quote: 'Item: Box', reason: 'Blank' },
-      { field: 'malformed', value: 13, quote: 'Item: Box' },
-      { field: 'unrequested', value: 'Box', quote: 'Item: Box' },
+      { field_key: 'amount', value: '＄１００', evidence_quote: 'Amount: ＄１００', reason_if_missing: null },
+      { field_key: 'currency', value: 'usd', evidence_quote: 'Currency: USD', reason_if_missing: null },
+      { field_key: 'currency', value: 'USD', evidence_quote: 'Currency: USD', reason_if_missing: null },
+      { field_key: 'item', value: '\t', evidence_quote: 'Item: Box', reason_if_missing: 'Blank' },
+      { field_key: 'unrequested', value: 'Box', evidence_quote: 'Item: Box', reason_if_missing: null },
     ] },
   )
   expect(fields.map(({ fieldKey, value, gapReason }) => [fieldKey, value, gapReason])).toEqual([
@@ -28,8 +27,6 @@ test('writes one result per expected field and uses only its first model entry',
     ['currency', null, 'value_not_in_quote'],
     ['item', null, 'missing_value: Blank'],
     ['missing', null, 'field_not_returned'],
-    ['malformed', null, 'invalid_model_output'],
   ])
   expect(fields[0].evidenceQuote).toBe('Amount: ＄１００')
-  expect(validateExtractedFields('', ['amount'], null)[0].gapReason).toBe('invalid_model_output')
 })

@@ -12,7 +12,7 @@ import {
   persistExtraction,
   renewLease,
 } from './extraction-store.js'
-import type { ExtractionProvider } from './provider.js'
+import type { ExtractionProvider, ProviderMetadata } from './provider.js'
 
 type JobData = { versionId: string }
 type Dependencies = {
@@ -71,7 +71,13 @@ export function startExtractionWorker({ db, redisUrl, expectedFields, provider, 
         .finally(() => { heartbeatPending = false })
     }, 10_000)
 
-    const run: RunDiagnostics & { model: string } = { model: provider.model, prompt: null, rawResponse: null }
+    const run: RunDiagnostics & ProviderMetadata = {
+      provider: provider.provider,
+      model: provider.model,
+      temperature: provider.temperature,
+      prompt: null,
+      rawResponse: null,
+    }
     let committed: boolean
     try {
       const fields = Object.hasOwn(expectedFields, version.documentType) ? expectedFields[version.documentType] : undefined

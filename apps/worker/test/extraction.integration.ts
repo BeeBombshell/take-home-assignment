@@ -8,7 +8,7 @@ import { Redis } from 'ioredis'
 import pino from 'pino'
 import { claimVersion, persistExtraction, renewLease } from '../src/extraction-store.js'
 import { startExtractionWorker } from '../src/extraction-worker.js'
-import { createAnthropicProvider } from '../src/provider.js'
+import { createExtractionProvider, readProviderConfiguration } from '../src/provider.js'
 import { fakeProvider, fixtureCases, invoiceFields, readExpectedFields, readPdf } from './fixture-cases.js'
 
 async function until(condition: () => Promise<boolean>, message: string) {
@@ -30,7 +30,7 @@ test('Phase 3 worker on a fresh, dedicated Compose database and queue', async (t
   const logger = pino({ level: 'silent' })
   const invoice = await readPdf('invoice-001.pdf')
   const revised = await readPdf('invoice-001.v2.pdf')
-  const run = { model: 'fake', prompt: 'test prompt', rawResponse: 'test response' }
+  const run = { provider: 'fake', model: 'fake', temperature: 0, prompt: 'test prompt', rawResponse: 'test response' }
 
   async function makeDocument(...pdfs: Uint8Array<ArrayBuffer>[]) {
     return db.document.create({
@@ -97,7 +97,7 @@ test('Phase 3 worker on a fresh, dedicated Compose database and queue', async (t
       const worker = startExtractionWorker({
         db, redisUrl, expectedFields, logger,
         provider: {
-          model: 'fake',
+          ...fakeProvider(invoiceFields),
           extract(prompt) {
             const fields = prompt.includes('market_report')
               ? fixtureCases[3].fields
@@ -132,7 +132,9 @@ test('Phase 3 worker on a fresh, dedicated Compose database and queue', async (t
           assert.equal(version.status, 'extracted')
           assert.equal(version.attempt, 1)
           assert.equal(version.extractionRuns.length, 1)
+          assert.equal(version.extractionRuns[0].provider, 'fake')
           assert.equal(version.extractionRuns[0].model, 'fake')
+          assert.equal(version.extractionRuns[0].temperature, null)
           assert.ok(version.extractionRuns[0].prompt?.includes(version.parsedText ?? 'invalid'))
           assert.equal(version.extractionRuns[0].rawResponse, JSON.stringify({ fields: invoiceFields }))
           assert.equal(version.values.length, expectedFields.invoice.length)
@@ -153,7 +155,9 @@ test('Phase 3 worker on a fresh, dedicated Compose database and queue', async (t
     await t.test('records PDF and missing-key failures and advances after a failed version', async () => {
       const { versions: [broken, next] } = await makeDocument(Buffer.from('%PDF-1.4\ninvalid'), invoice)
       const worker = startExtractionWorker({
-        db, redisUrl, expectedFields, logger, provider: createAnthropicProvider('', 'test-model'),
+        db, redisUrl, expectedFields, logger, provider: createExtractionProvider(readProviderConfiguration({
+          LLM_PROVIDER: 'anthropic', LLM_MODEL: 'test-model', LLM_TEMPERATURE: 'omit', ANTHROPIC_API_KEY: '',
+        })),
       })
       try {
         await worker.ready
@@ -167,9 +171,39 @@ test('Phase 3 worker on a fresh, dedicated Compose database and queue', async (t
         for (const version of [brokenVersion, nextVersion]) {
           assert.equal(version.extractionRuns.length, 1)
           assert.equal(version.extractionRuns[0].error, version.error)
+          assert.equal(version.extractionRuns[0].provider, 'anthropic')
+          assert.equal(version.extractionRuns[0].model, 'test-model')
+          assert.equal(version.extractionRuns[0].temperature, null)
           assert.equal(version.extractionRuns[0].rawResponse, null)
           assert.deepEqual(version.values, [])
         }
+      } finally {
+        await worker.close()
+      }
+    })
+
+    await t.test('stores a malformed model result with provider metadata and zero values', async () => {
+      const { versions: [version] } = await makeDocument(invoice)
+      const body = JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: '{"fields":[' } }] })
+      const config = readProviderConfiguration({
+        LLM_PROVIDER: 'openai', LLM_MODEL: 'test-model', LLM_TEMPERATURE: '0.25', OPENAI_API_KEY: 'fake-secret',
+      })
+      const provider = createExtractionProvider(config, async () => new Response(body, {
+        headers: { 'content-type': 'application/json', 'x-private-header': 'not part of the body' },
+      }))
+      const worker = startExtractionWorker({ db, redisUrl, expectedFields, logger, provider })
+      try {
+        await worker.ready
+        await until(async () => (await readVersion(version.id)).status === 'failed', 'Malformed output did not fail')
+        const failed = await readVersion(version.id)
+        assert.equal(failed.error, 'LLM returned malformed extraction JSON')
+        assert.deepEqual(failed.values, [])
+        assert.equal(failed.extractionRuns.length, 1)
+        const [run] = failed.extractionRuns
+        assert.equal(run.provider, 'openai')
+        assert.equal(run.model, 'test-model')
+        assert.equal(run.temperature, 0.25)
+        assert.equal(run.rawResponse, body)
       } finally {
         await worker.close()
       }
