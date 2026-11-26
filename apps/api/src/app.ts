@@ -15,14 +15,15 @@ const parseUpload = multer({
 
 const upload: RequestHandler<{ id: string }> = (request, response, next) => {
   parseUpload(request, response, (err: unknown) => {
-    if (!err) {
+    const oversized = (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE')
+      || (request.file?.size ?? 0) > maxPdfBytes
+    if (oversized) {
+      response.status(413).json({ error: 'PDF exceeds the 10 MiB limit' })
+    } else if (err) {
+      response.status(400).json({ error: 'Invalid upload' })
+    } else {
       next()
-      return
     }
-    const oversized = err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE'
-    response.status(oversized ? 413 : 400).json({
-      error: oversized ? 'PDF exceeds the 10 MiB limit' : 'Invalid upload',
-    })
   })
 }
 

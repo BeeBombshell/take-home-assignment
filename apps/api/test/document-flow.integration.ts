@@ -41,6 +41,9 @@ async function detail(id: string) {
 test('Phase 2 document API on a fresh Compose project', async (t) => {
   const firstPdf = await readFile(new URL('fixtures/documents/invoice-001.pdf', root))
   const secondPdf = await readFile(new URL('fixtures/documents/invoice-001.v2.pdf', root))
+  const isFresh = sql('SELECT count(*) FROM documents') === '3' && sql('SELECT count(*) FROM document_versions') === '3'
+  assert.ok(isFresh, 'Run against a fresh Phase 2 Compose project')
+
   await t.test('seeds version 1 without creating Redis jobs', async () => {
     const response = await fetch(`${baseUrl}/documents`)
     assert.equal(response.status, 200)
@@ -134,7 +137,7 @@ test('Phase 2 document API on a fresh Compose project', async (t) => {
     assert.deepEqual(entry?.progress, expected)
   })
 
-  await t.test('preserves the upload and logs the failure while Redis is stopped', async () => {
+  await t.test('preserves the upload and logs the failure while Redis is stopped', async (outage) => {
     compose('stop', 'redis')
     try {
       const started = performance.now()
@@ -142,6 +145,7 @@ test('Phase 2 document API on a fresh Compose project', async (t) => {
       const elapsedMs = performance.now() - started
       assert.equal(response.status, 201)
       assert.ok(elapsedMs < 3_000, `Upload took ${Math.round(elapsedMs)}ms with Redis stopped`)
+      outage.diagnostic(`Upload returned 201 in ${Math.round(elapsedMs)}ms with Redis stopped`)
       const { documentId, version } = documentUploadResponseSchema.parse(await response.json())
       assert.equal((await detail(documentId)).status, 'queued')
       assert.equal(sql(`
@@ -154,7 +158,7 @@ test('Phase 2 document API on a fresh Compose project', async (t) => {
         .find((entry) => entry.versionId === version.id && entry.msg === 'Failed to enqueue document version')
       assert.ok(log, `Missing enqueue failure log for ${version.id}`)
 
-      compose('run', '--rm', '--no-deps', 'migrate')
+      compose('run', '--rm', '--no-deps', '-T', 'migrate')
       assert.equal(sql('SELECT count(*) FROM documents WHERE manifest_id IS NOT NULL'), '3')
       const seeded = await detail(invoiceId)
       assert.equal(seeded.versions.length, 2)
