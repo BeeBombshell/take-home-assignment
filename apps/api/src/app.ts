@@ -1,11 +1,139 @@
+import { documentIdSchema, documentUploadFieldsSchema } from '@lomi/contracts'
+import type { DocumentUploadResponse } from '@lomi/contracts'
+import { hasPdfMagic, maxPdfBytes } from '@lomi/core'
+import type { PrismaClient } from '@lomi/db'
 import express from 'express'
+import type { ErrorRequestHandler, Request, RequestHandler } from 'express'
+import multer from 'multer'
+import type { Logger } from 'pino'
+import { createDocument, createVersion, getDocument, listDocuments } from './documents.js'
+import type { QueuedVersion } from './documents.js'
 
-export function createApp() {
+const parseUpload = multer({
+  limits: { fileSize: maxPdfBytes + 1, files: 1, fields: 1 },
+}).single('file')
+
+const upload: RequestHandler<{ id: string }> = (request, response, next) => {
+  parseUpload(request, response, (err: unknown) => {
+    if (!err) {
+      next()
+      return
+    }
+    const oversized = err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE'
+    response.status(oversized ? 413 : 400).json({
+      error: oversized ? 'PDF exceeds the 10 MiB limit' : 'Invalid upload',
+    })
+  })
+}
+
+function uploadedPdf(request: Request) {
+  if (!request.file || !hasPdfMagic(request.file.buffer)) return null
+  return request.file
+}
+
+type AppDependencies = {
+  db: PrismaClient
+  documentTypes: ReadonlySet<string>
+  enqueue: (versionId: string, attempt: number) => Promise<void>
+  logger: Logger
+}
+
+export function createApp({ db, documentTypes, enqueue, logger }: AppDependencies) {
   const app = express()
 
   app.get('/health', (_request, response) => {
     response.json({ status: 'ok' })
   })
+
+  app.param('id', (_request, response, next, id: string) => {
+    if (!documentIdSchema.safeParse(id).success) {
+      response.status(404).json({ error: 'Document not found' })
+      return
+    }
+    next()
+  })
+
+  async function enqueueVersion({ documentId, version, attempt }: QueuedVersion) {
+    const log = logger.child({ versionId: version.id, documentId })
+    log.info({ versionNo: version.versionNo }, 'Persisted queued document version')
+    try {
+      await enqueue(version.id, attempt)
+    } catch (err) {
+      log.warn({ err, attempt }, 'Failed to enqueue document version')
+      return
+    }
+
+    try {
+      await db.documentVersion.updateMany({
+        where: { id: version.id, attempt },
+        data: { enqueuedAt: new Date() },
+      })
+    } catch (err) {
+      log.warn({ err, attempt }, 'Failed to record enqueue timestamp')
+    }
+  }
+
+  app.post('/documents', upload, async (request, response) => {
+    const fields = documentUploadFieldsSchema.safeParse(request.body)
+    if (!fields.success || !documentTypes.has(fields.data.type)) {
+      response.status(400).json({ error: 'Unsupported document type' })
+      return
+    }
+
+    const file = uploadedPdf(request)
+    if (!file) {
+      response.status(400).json({ error: 'A non-empty PDF file is required' })
+      return
+    }
+
+    const created = await createDocument(db, fields.data.type, file.originalname, file.buffer)
+    await enqueueVersion(created)
+    const body: DocumentUploadResponse = { documentId: created.documentId, version: created.version }
+    response.status(201).json(body)
+  })
+
+  app.post<{ id: string }>('/documents/:id/versions', upload, async (request, response) => {
+    const file = uploadedPdf(request)
+    if (!file) {
+      response.status(400).json({ error: 'A non-empty PDF file is required' })
+      return
+    }
+
+    const created = await createVersion(db, request.params.id, file.buffer)
+    if (!created) {
+      response.status(404).json({ error: 'Document not found' })
+      return
+    }
+
+    await enqueueVersion(created)
+    const body: DocumentUploadResponse = { documentId: created.documentId, version: created.version }
+    response.status(201).json(body)
+  })
+
+  app.get('/documents', async (_request, response) => {
+    response.json(await listDocuments(db))
+  })
+
+  app.get('/documents/:id', async (request, response) => {
+    const document = await getDocument(db, request.params.id)
+    if (!document) {
+      response.status(404).json({ error: 'Document not found' })
+      return
+    }
+    response.json(document)
+  })
+
+  const handleError: ErrorRequestHandler = (err, _request, response, next) => {
+    if (response.headersSent) {
+      next(err)
+    } else if (err instanceof URIError) {
+      response.status(404).json({ error: 'Document not found' })
+    } else {
+      logger.error({ err, versionId: null }, 'Request failed')
+      response.status(500).json({ error: 'Internal server error' })
+    }
+  }
+  app.use(handleError)
 
   return app
 }

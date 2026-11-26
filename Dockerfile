@@ -19,7 +19,8 @@ RUN pnpm install --frozen-lockfile
 COPY . .
 
 FROM workspace AS backend
-RUN pnpm turbo run generate --filter=@lomi/db
+ENV FIXTURES_DIR=/app/fixtures
+RUN pnpm build --filter=@lomi/api
 
 FROM workspace AS web
 RUN pnpm build --filter=@lomi/web

@@ -32,11 +32,12 @@ enum ReviewAction {
 }
 
 model Document {
-  id        String            @id @default(uuid())
-  type      String
-  title     String
-  createdAt DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
-  versions  DocumentVersion[]
+  id         String            @id @default(uuid())
+  manifestId String?           @unique @map("manifest_id")
+  type       String
+  title      String
+  createdAt  DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  versions   DocumentVersion[]
 
   @@map("documents")
 }

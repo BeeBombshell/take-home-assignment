@@ -53,3 +53,21 @@ Per-version storage keeps evidence tied to the source PDF and preserves history.
 ## Revisit at 10,000 documents
 
 Measure PDF storage growth and recovery query plans. Consider object storage for PDF bytes, more selective recovery indexes based on those plans, and an explicit retention procedure for review and run history.
+
+## Phase 2 document ingestion and reads
+
+Uploads use multipart form data. `POST /documents` takes `type` from the expected fields fixture and uses the PDF filename as the document title. Later versions inherit the original type and title. Buffer one PDF up to 10 MiB and require a leading `%PDF-` header. The header is an intake check. Parsing and readability checks belong to extraction. Public document IDs are UUIDs for uploads and the original fixture IDs for seeded documents. Document routes accept letters, digits, hyphens, and underscores, with a 128-character limit and a letter or digit first.
+
+A new version locks its parent document row while allocating the next number. Concurrent requests can both succeed with distinct numbers, even while an earlier version is queued or extracting. The worker will enforce extraction order independently of Redis job arrival order. Reads use the highest version number for status and progress. Detail lists version metadata newest first and includes only the latest version’s values. Reads use a repeatable-read snapshot so version metadata and progress agree during concurrent updates. API queries explicitly select metadata and value fields. A document without a version has null current version and status and zero progress.
+
+Progress counts each value once. Values with `carriedOver` set go in the carried-over count, and the rest go in pending, approved, or corrected according to their review state. An empty values list produces four zeroes.
+
+Enqueue to the `extraction` queue after the Postgres transaction commits, using job name `extract`, ID `extract:<versionId>:<attempt>`, one BullMQ attempt, and a payload containing only `versionId`. The producer uses a 1.5-second deadline, disables offline command buffering and automatic command replay, and logs outcome failures with the version ID. It records `enqueued_at` for the matching attempt after Redis acknowledges the job. If the acknowledgement or timestamp update fails, the durable queued version is still the successful HTTP result. A job can reach Redis when its acknowledgement times out, so later recovery must tolerate the same job ID.
+
+## Phase 2 fixture seeding and startup
+
+The nullable unique `documents.manifest_id` identifies seeded documents and preserves their existing public IDs. The `migrate` service runs the seed after applying migrations. A manifest-ID conflict skips the document. A new fixture document and its version 1 commit together. The backend image includes the fixtures at `FIXTURES_DIR=/app/fixtures`. The seed command only uses Postgres. Invoice version 2 stays available for manual upload.
+
+Phase 3 must discover seeded queued rows in Postgres at worker startup and schedule them for extraction. The Phase 4 reconciler will take over ongoing recovery. Until extraction is wired, Phase 2 keeps the fixtures and uploads queued.
+
+Run `pnpm --filter @lomi/api test:integration` after `pnpm build` against a fresh, disposable Compose project. The test uploads PDFs, creates review-state sample rows to verify progress, temporarily stops Redis, and reruns the migration service.

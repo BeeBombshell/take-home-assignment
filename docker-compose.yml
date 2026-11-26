@@ -32,7 +32,7 @@ services:
 
   migrate:
     <<: *backend
-    command: ['pnpm', '--filter', '@lomi/db', 'migrate:deploy']
+    command: ['pnpm', '--filter', '@lomi/db', 'migrate:seed']
     environment:
       DATABASE_URL: *database-url
     depends_on:
@@ -45,6 +45,7 @@ services:
     command: ['pnpm', '--filter', '@lomi/api', 'start']
     environment:
       DATABASE_URL: *database-url
+      REDIS_URL: redis://redis:6379
     ports:
       - '127.0.0.1:${API_PORT:-3000}:3000'
     depends_on:

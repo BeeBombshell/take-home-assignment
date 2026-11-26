@@ -10,7 +10,7 @@
       "outputs": ["dist/**"]
     },
     "test": {
-      "dependsOn": ["@lomi/db#generate"],
+      "dependsOn": ["^build", "@lomi/db#generate"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/tsconfig.base.json"]
     },
     "lint": {

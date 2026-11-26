@@ -1,0 +1,52 @@
+import { Queue } from 'bullmq'
+import { Redis } from 'ioredis'
+
+const enqueueTimeoutMs = 1_500
+
+export function createExtractionQueue(redisUrl: string) {
+  const connection = new Redis(redisUrl, {
+    enableOfflineQueue: false,
+    maxRetriesPerRequest: 0,
+    autoResendUnfulfilledCommands: false,
+    connectTimeout: enqueueTimeoutMs,
+    commandTimeout: enqueueTimeoutMs,
+  })
+  const queue = new Queue<{ versionId: string }>('extraction', { connection })
+
+  // Producer errors are reported by the upload handler with the affected version ID.
+  queue.on('error', () => {})
+
+  return {
+    async enqueue(versionId: string, attempt: number) {
+      let timeout: ReturnType<typeof setTimeout> | undefined
+      let timedOut = false
+      try {
+        const deadline = new Promise<never>((_resolve, reject) => {
+          timeout = setTimeout(() => {
+            timedOut = true
+            reject(new Error('Redis enqueue timed out'))
+          }, enqueueTimeoutMs)
+        })
+        const enqueue = async () => {
+          if (connection.status === 'reconnecting' || connection.status === 'close' || connection.status === 'end') {
+            throw new Error('Redis connection is unavailable')
+          }
+          await queue.waitUntilReady()
+          if (timedOut) return
+
+          await queue.add('extract', { versionId }, {
+            jobId: `extract:${versionId}:${attempt}`,
+            attempts: 1,
+          })
+        }
+        await Promise.race([enqueue(), deadline])
+      } finally {
+        clearTimeout(timeout)
+      }
+    },
+    async close() {
+      connection.disconnect()
+      await queue.close()
+    },
+  }
+}

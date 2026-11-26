@@ -11,10 +11,15 @@
     "generate": "prisma generate",
     "build": "tsc -p tsconfig.json",
     "lint": "eslint src prisma.config.ts",
-    "migrate:deploy": "prisma migrate deploy"
+    "migrate:deploy": "prisma migrate deploy",
+    "migrate:seed": "pnpm run migrate:deploy && tsx src/seed.ts"
   },
   "dependencies": {
-    "@prisma/client": "7.10.1"
+    "@lomi/contracts": "workspace:*",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "pino": "^10.4.0",
+    "tsx": "^4.23.15"
   },
   "devDependencies": {
     "prisma": "7.10.1"
