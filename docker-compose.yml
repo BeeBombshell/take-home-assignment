@@ -1,0 +1,106 @@
+x-backend: &backend
+  image: lomi-take-home-backend:local
+  build:
+    context: .
+    target: backend
+
+x-database-url: &database-url postgresql://lomi:${POSTGRES_PASSWORD:-lomi_dev}@postgres:5432/lomi?schema=public
+
+x-http-healthcheck: &http-healthcheck
+  interval: 5s
+  timeout: 3s
+  retries: 12
+
+services:
+  postgres:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_USER: lomi
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lomi_dev}
+      POSTGRES_DB: lomi
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'lomi', '-d', 'lomi']
+      <<: *http-healthcheck
+
+  redis:
+    image: redis:7.4-bookworm
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      <<: *http-healthcheck
+
+  migrate:
+    <<: *backend
+    command: ['pnpm', '--filter', '@lomi/db', 'migrate:deploy']
+    environment:
+      DATABASE_URL: *database-url
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *backend
+    init: true
+    command: ['pnpm', '--filter', '@lomi/api', 'start']
+    environment:
+      DATABASE_URL: *database-url
+    ports:
+      - '127.0.0.1:${API_PORT:-3000}:3000'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      <<: *http-healthcheck
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/health').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"
+
+  worker:
+    <<: *backend
+    init: true
+    command: ['pnpm', '--filter', '@lomi/worker', 'start']
+    environment:
+      DATABASE_URL: *database-url
+      REDIS_URL: redis://redis:6379
+    ports:
+      - '127.0.0.1:${WORKER_PORT:-3002}:3002'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      <<: *http-healthcheck
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3002/health').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"
+
+  web:
+    build:
+      context: .
+      target: web
+    init: true
+    ports:
+      - '127.0.0.1:${WEB_PORT:-5173}:5173'
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      <<: *http-healthcheck
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:5173/').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"
+
+volumes:
+  postgres_data:
