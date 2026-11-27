@@ -5,6 +5,7 @@ test('normalizes compatibility characters and collapses whitespace', () => {
   expect(normalize('  Ｔotal\n\t€\u00a0１２０  ')).toBe('Total € 120')
   expect(normalize('two\u0085lines')).toBe('two lines')
   expect(validateEvidence('Amount\r\nTotal:１２３', 'Total:123')).toEqual({ ok: true })
+  expect(validateEvidence('Amount\nＴotal:\r\n\t１２３', 'Total: 123')).toEqual({ ok: true })
   expect(validateEvidence('Total:123', 'total:123')).toEqual({ ok: false, reason: 'evidence_not_in_text' })
   expect(validateEvidence('Total:123', 'Total 123')).toEqual({ ok: false, reason: 'evidence_not_in_text' })
   expect(validateEvidence('Total:123', '\t ')).toEqual({ ok: false, reason: 'missing_evidence' })

@@ -151,3 +151,7 @@ Evidence appears beside each field as a stored source quote or a gap reason. Cha
 ## Review UI restyle
 
 The list subline counts each document once if it has pending values or a failed extraction. It uses the same attention rule as the table and appears only after list data is available. The theme follows the operating system through `prefers-color-scheme`. Pending gets the only colored row fill and left bar. Carried and approved use text labels without a fill.
+
+## Phase 8 verification
+
+The stale-review web test reproduced a read-only notice that reported queued v2 as extracting. The notice now uses the blocking version's actual status, and the test checks both queued and extracting notices.

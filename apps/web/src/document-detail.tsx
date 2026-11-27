@@ -17,7 +17,7 @@ function versionInProgress(version: Version) {
 }
 
 function readOnlyNotice(active: Version, earlier: Version) {
-  return `v${active.versionNo} is extracting; v${earlier.versionNo} is read-only`
+  return `v${active.versionNo} is ${active.status}; v${earlier.versionNo} is read-only`
 }
 
 function VersionPanel({ detail, selected, retrying, onRetry }: {

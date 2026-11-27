@@ -146,7 +146,7 @@ test.each(['queued', 'extracting'] as const)('refreshes a stale review when the 
   const approve = await screen.findByRole('button', { name: 'Approve' })
   await userEvent.click(approve)
   expect(await screen.findByText('This version changed; refreshed')).toBeTruthy()
-  expect(screen.getByText('v2 is extracting; v1 is read-only')).toBeTruthy()
+  expect(screen.getByText(`v2 is ${status}; v1 is read-only`)).toBeTruthy()
   expect((approve as HTMLButtonElement).disabled).toBe(true)
   expect(fetch.mock.calls.filter(([, options]) => options?.method !== 'POST')).toHaveLength(2)
 })
