@@ -7,7 +7,7 @@ export function App() {
     <>
       <header className="topbar">
         <div className="frame">
-          <Link className="brand" to="/"><span className="brand-mark" aria-hidden="true" />Lomi Labs</Link>
+          <Link className="brand" to="/">Lomi Labs</Link>
           <span className="workspace">Document review</span>
         </div>
       </header>

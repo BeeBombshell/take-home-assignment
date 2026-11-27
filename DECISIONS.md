@@ -147,3 +147,7 @@ Enable review only when the selected version matches the non-null `reviewableVer
 List and detail queries poll every two seconds while their response reports an active version. `hasActiveVersions` checks all versions of a document, including retries of older failed uploads. The interval stops once everything in that query is terminal. Mutations also invalidate affected reads so work started in the UI is reflected immediately. Extraction usually takes seconds, and the workflow does not require live updates after extraction settles. Polling fits this cadence with ordinary HTTP requests and avoids a persistent streaming connection.
 
 Evidence appears beside each field as a stored source quote or a gap reason. Changed fields show the previous effective value, review, and quote alongside the new result. The UI uses neutral surfaces and reserves the strongest emphasis for pending work. It stacks evidence and previous values on narrow screens.
+
+## Review UI restyle
+
+The list subline counts each document once if it has pending values or a failed extraction. It uses the same attention rule as the table and appears only after list data is available. The theme follows the operating system through `prefers-color-scheme`. Pending gets the only colored row fill and left bar. Carried and approved use text labels without a fill.

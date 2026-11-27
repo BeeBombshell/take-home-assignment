@@ -52,6 +52,27 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+test('counts each document with pending work or a failed extraction once', async () => {
+  const clear = { ...summary, progress: { ...summary.progress, pending: 0 } }
+  const failed = { ...v2, status: 'failed' as const }
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json([
+      { ...summary, progress: { ...summary.progress, pending: 4 } },
+      { ...clear, id: 'failed-only', status: failed.status, currentVersion: failed },
+      { ...summary, id: 'failed-with-pending', status: failed.status, currentVersion: failed },
+      { ...clear, id: 'clear' },
+    ]))
+    .mockResolvedValueOnce(Response.json([clear]))
+  vi.stubGlobal('fetch', fetch)
+
+  const first = renderDocument('/')
+  expect(await screen.findByText('3 need review')).toBeTruthy()
+  first.unmount()
+
+  renderDocument('/')
+  expect(await screen.findByText('All caught up')).toBeTruthy()
+})
+
 test('approves a pending field once, refreshes progress, and keeps its row in place', async () => {
   const save = Promise.withResolvers<Response>()
   const second = { ...pending, id: uuid(11), fieldKey: 'issue_date' }

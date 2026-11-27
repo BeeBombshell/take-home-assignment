@@ -34,13 +34,13 @@ function DocumentTable({ documents }: { documents: DocumentSummary[] }) {
                   {document.hasActiveVersions && document.status !== 'queued' && document.status !== 'extracting' &&
                     <span className="secondary">Earlier version active</span>}
                 </td>
-                <td>{document.currentVersion ? `v${document.currentVersion.versionNo}` : '—'}</td>
+                <td className="version-label">{document.currentVersion ? `v${document.currentVersion.versionNo}` : '—'}</td>
                 {progressKeys.map((key) => (
                   <td className={`numeric${key === 'pending' && document.progress.pending ? ' attention' : ''}`} key={key}>
                     {document.status === 'extracted' ? document.progress[key] : '—'}
                   </td>
                 ))}
-                <td>{notice ? <span className="attention">{notice}</span> : '—'}</td>
+                <td>{notice ? <span className={document.status === 'failed' ? 'error-text' : 'attention'}>{notice}</span> : '—'}</td>
               </tr>
             )
           })}
@@ -52,9 +52,13 @@ function DocumentTable({ documents }: { documents: DocumentSummary[] }) {
 
 export function DocumentList() {
   const query = useQuery(documentsQuery)
+  const needsReview = query.data?.filter(attention).length
   return (
     <>
-      <h1>Documents</h1>
+      <div className="list-heading">
+        <h1>Documents</h1>
+        {needsReview !== undefined && <p>{needsReview ? `${needsReview} need review` : 'All caught up'}</p>}
+      </div>
       {query.isPending && <p role="status">Loading documents…</p>}
       {query.isError && <p role="alert" className="notice error">{errorMessage(query.error)}{' '}
         <button onClick={() => void query.refetch()} disabled={query.isFetching}>Reload</button>

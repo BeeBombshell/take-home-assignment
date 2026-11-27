@@ -148,7 +148,7 @@ function DocumentPage({ id }: { id: string }) {
         {uploadOpen && <form className="upload-form" onSubmit={sendUpload}>
           <label>PDF file <input type="file" name="file" accept="application/pdf,.pdf" required /></label>
           <button className="primary" disabled={upload.isPending}>{upload.isPending ? 'Uploading…' : 'Upload PDF'}</button>
-          {upload.error && <span className="attention" role="alert">{errorMessage(upload.error)}</span>}
+          {upload.error && <span className="error-text" role="alert">{errorMessage(upload.error)}</span>}
         </form>}
         {selected && <>
           <div className="version-summary">
