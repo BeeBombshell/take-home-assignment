@@ -9,9 +9,11 @@ import {
   claimVersion,
   findEligibleQueuedVersions,
   findNextQueuedVersion,
+  findVersionsToReconcile,
   persistExtraction,
   renewLease,
 } from './extraction-store.js'
+import type { QueuedAttempt } from './extraction-store.js'
 import type { ExtractionProvider, ProviderMetadata } from './provider.js'
 
 type JobData = { versionId: string }
@@ -34,8 +36,9 @@ export function startExtractionWorker({ db, redisUrl, expectedFields, provider, 
   const queue = new Queue<JobData>('extraction', { connection: producer })
   let closing = false
 
-  async function enqueue({ id, attempt }: { id: string; attempt: number }) {
+  async function enqueue({ id, attempt }: QueuedAttempt) {
     try {
+      if (producer.status !== 'ready') throw new Error('Redis connection is unavailable')
       await queue.add('extract', { versionId: id }, extractionJobOptions(id, attempt))
       await db.documentVersion.updateMany({
         where: { id, status: 'queued', attempt },
@@ -46,7 +49,7 @@ export function startExtractionWorker({ db, redisUrl, expectedFields, provider, 
     }
   }
 
-  async function discoverEligible(versionId?: string) {
+  async function discoverEligible(versionId: string) {
     try {
       for (const queued of await findEligibleQueuedVersions(db, versionId)) {
         if (closing) return
@@ -57,8 +60,10 @@ export function startExtractionWorker({ db, redisUrl, expectedFields, provider, 
     }
   }
 
-  const worker = new Worker<JobData, 'skipped' | 'processed'>('extraction', async ({ data }) => {
-    const version = await claimVersion(db, data.versionId)
+  const worker = new Worker<JobData, 'skipped' | 'processed'>('extraction', async ({ data, id }) => {
+    const attempt = Number(id?.split(':').at(-1))
+    if (!Number.isSafeInteger(attempt) || attempt < 1) return 'skipped'
+    const version = await claimVersion(db, data.versionId, attempt)
     if (!version) return 'skipped'
 
     const log = logger.child({ versionId: version.id, attempt: version.attempt })
@@ -101,7 +106,7 @@ export function startExtractionWorker({ db, redisUrl, expectedFields, provider, 
       }
     }
     return 'processed'
-  }, { connection: consumer, concurrency: 2 })
+  }, { connection: consumer, concurrency: 2, autorun: false })
 
   worker.on('error', (err) => logger.error({ err }, 'Extraction worker error'))
   worker.on('failed', (job, err) => logger.error({ err, versionId: job?.data.versionId }, 'Extraction job failed'))
@@ -117,17 +122,36 @@ export function startExtractionWorker({ db, redisUrl, expectedFields, provider, 
     void discovery.finally(() => discoveries.delete(discovery))
   })
 
-  const ready = queue.waitUntilReady().then(() => discoverEligible()).catch((err: unknown) => {
-    if (!closing) logger.warn({ err }, 'Could not discover queued versions at startup')
-  })
+  async function reconcile(boot: boolean) {
+    for (const version of await findVersionsToReconcile(db, boot)) {
+      if (closing) return
+      await enqueue(version)
+    }
+  }
+
+  let timer: ReturnType<typeof setInterval> | undefined
+  let reconciliation: Promise<void> | undefined
+  const ready = (async () => {
+    await reconcile(true)
+    if (closing) return
+    void worker.run().catch((err: unknown) => logger.error({ err }, 'Extraction worker stopped'))
+    timer = setInterval(() => {
+      if (reconciliation) return
+      reconciliation = reconcile(false)
+        .catch((err: unknown) => logger.warn({ err }, 'Extraction reconciliation failed'))
+        .finally(() => { reconciliation = undefined })
+    }, 15_000)
+  })()
 
   return {
     ready,
     async close() {
       closing = true
+      clearInterval(timer)
       await worker.close()
+      await Promise.allSettled([ready, reconciliation, ...discoveries])
       producer.disconnect()
-      await Promise.all([queue.close(), ready, ...discoveries])
+      await queue.close()
       consumer.disconnect()
     },
   }

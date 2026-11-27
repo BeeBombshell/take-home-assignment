@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 export const documentIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/)
+export const versionIdSchema = z.uuid()
 
 export const expectedFieldsSchema = z.record(z.string(), z.array(z.object({
   field: z.string().min(1),
@@ -20,7 +21,7 @@ export const progressSchema = z.object({
 })
 
 export const versionSchema = z.object({
-  id: z.uuid(),
+  id: versionIdSchema,
   versionNo: z.int().positive(),
   status: versionStatusSchema,
   createdAt: z.iso.datetime(),

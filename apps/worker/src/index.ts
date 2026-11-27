@@ -21,6 +21,12 @@ async function start() {
     redisUrl: process.env.REDIS_URL ?? 'redis://127.0.0.1:6379',
     provider,
   })
+  try {
+    await extraction.ready
+  } catch (err) {
+    await Promise.allSettled([extraction.close(), db.$disconnect()])
+    throw err
+  }
   const server = createHealthServer().listen(Number(process.env.PORT ?? 3002), '0.0.0.0')
 
   function shutdown() {

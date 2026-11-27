@@ -1,4 +1,4 @@
-import { documentIdSchema, documentUploadFieldsSchema } from '@lomi/contracts'
+import { documentIdSchema, documentUploadFieldsSchema, versionIdSchema } from '@lomi/contracts'
 import type { DocumentUploadResponse } from '@lomi/contracts'
 import { hasPdfMagic, maxPdfBytes } from '@lomi/core'
 import type { PrismaClient } from '@lomi/db'
@@ -6,7 +6,7 @@ import express from 'express'
 import type { ErrorRequestHandler, Request, RequestHandler } from 'express'
 import multer from 'multer'
 import type { Logger } from 'pino'
-import { createDocument, createVersion, getDocument, listDocuments } from './documents.js'
+import { createDocument, createVersion, getDocument, listDocuments, retryVersion } from './documents.js'
 import type { QueuedVersion } from './documents.js'
 
 const parseUpload = multer({
@@ -113,6 +113,20 @@ export function createApp({ db, documentTypes, enqueue, logger }: AppDependencie
 
   app.get('/documents', async (_request, response) => {
     response.json(await listDocuments(db))
+  })
+
+  app.post('/versions/:versionId/retry', async (request, response) => {
+    const id = versionIdSchema.safeParse(request.params.versionId)
+    const result = id.success ? await retryVersion(db, id.data) : null
+    if (!result) {
+      response.status(404).json({ error: 'Version not found' })
+      return
+    }
+
+    const { documentId, version, attempt } = result
+    if (attempt !== null) await enqueueVersion({ documentId, version, attempt })
+    const body: DocumentUploadResponse = { documentId, version }
+    response.json(body)
   })
 
   app.get('/documents/:id', async (request, response) => {

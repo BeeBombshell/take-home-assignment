@@ -46,6 +46,27 @@ async function insertVersion(transaction: Prisma.TransactionClient, documentId: 
 
 export type QueuedVersion = Awaited<ReturnType<typeof insertVersion>>
 
+export async function retryVersion(db: PrismaClient, id: string) {
+  const record = await db.documentVersion.updateManyAndReturn({
+    where: { id, status: 'failed' },
+    data: {
+      status: 'queued', attempt: { increment: 1 }, error: null, enqueuedAt: null, leaseExpiresAt: null,
+    },
+    select: { ...versionColumns, documentId: true, attempt: true },
+  })
+  const [retried] = record
+  if (retried) {
+    const { attempt, documentId, ...version } = retried
+    return { documentId, version: versionResponse(version), attempt }
+  }
+  const current = await db.documentVersion.findUnique({
+    where: { id }, select: { ...versionColumns, documentId: true },
+  })
+  if (!current) return null
+  const { documentId, ...version } = current
+  return { documentId, version: versionResponse(version), attempt: null }
+}
+
 export function createDocument(db: PrismaClient, type: string, title: string, pdf: Buffer) {
   return db.$transaction(async (transaction) => {
     const { id } = await transaction.document.create({ data: { type, title }, select: { id: true } })

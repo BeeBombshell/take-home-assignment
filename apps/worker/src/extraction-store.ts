@@ -12,30 +12,40 @@ type ClaimedVersion = {
   attempt: number
 }
 
-const noEarlierActive = Prisma.sql`
+const noBlockingVersion = Prisma.sql`
   NOT EXISTS (
     SELECT 1
-    FROM document_versions AS earlier
-    WHERE earlier.document_id = candidate.document_id
-      AND earlier.version_no < candidate.version_no
-      AND earlier.status IN ('queued', 'extracting')
+    FROM document_versions AS other
+    WHERE other.document_id = candidate.document_id
+      AND other.id <> candidate.id
+      AND (other.status = 'extracting'
+        OR (other.version_no < candidate.version_no AND other.status = 'queued'))
   )
 `
 
-export async function claimVersion(db: PrismaClient, versionId: string) {
-  const [version] = await db.$queryRaw<ClaimedVersion[]>`
-    UPDATE document_versions AS candidate
-    SET status = 'extracting',
-        attempt = candidate.attempt + 1,
-        error = NULL,
-        lease_expires_at = clock_timestamp() + interval '30 seconds'
-    WHERE candidate.id = ${versionId}::uuid
-      AND candidate.status = 'queued'
-      AND ${noEarlierActive}
-    RETURNING candidate.id, candidate.document_id AS "documentId", candidate.pdf, candidate.attempt,
-      (SELECT type FROM documents WHERE id = candidate.document_id) AS "documentType"
-  `
-  return version
+export function claimVersion(db: PrismaClient, versionId: string, attempt: number) {
+  return db.$transaction(async (tx) => {
+    // A retry of an older version can arrive while a newer version is being claimed.
+    await tx.$queryRaw`
+      SELECT id FROM documents
+      WHERE id = (SELECT document_id FROM document_versions WHERE id = ${versionId}::uuid)
+      FOR UPDATE
+    `
+    const [version] = await tx.$queryRaw<ClaimedVersion[]>`
+      UPDATE document_versions AS candidate
+      SET status = 'extracting',
+          attempt = ${attempt},
+          error = NULL,
+          lease_expires_at = clock_timestamp() + interval '30 seconds'
+      WHERE candidate.id = ${versionId}::uuid
+        AND candidate.status = 'queued'
+        AND candidate.attempt = ${attempt - 1}
+        AND ${noBlockingVersion}
+      RETURNING candidate.id, candidate.document_id AS "documentId", candidate.pdf, candidate.attempt,
+        (SELECT type FROM documents WHERE id = candidate.document_id) AS "documentType"
+    `
+    return version
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted })
 }
 
 function activeClaim({ id, attempt }: Pick<ClaimedVersion, 'id' | 'attempt'>) {
@@ -112,13 +122,36 @@ export async function persistExtraction(
   }
 }
 
-export function findEligibleQueuedVersions(db: PrismaClient, versionId?: string) {
-  return db.$queryRaw<{ id: string; attempt: number }[]>`
+export type QueuedAttempt = { id: string; attempt: number }
+
+function eligibleQueuedVersions(db: PrismaClient, filter: Prisma.Sql) {
+  return db.$queryRaw<QueuedAttempt[]>`
     SELECT id, attempt
     FROM document_versions AS candidate
-    WHERE status = 'queued' AND ${noEarlierActive}
-    ${versionId === undefined ? Prisma.empty : Prisma.sql`AND id = ${versionId}::uuid`}
+    WHERE status = 'queued' AND ${noBlockingVersion} AND ${filter}
   `
+}
+
+export function findEligibleQueuedVersions(db: PrismaClient, versionId: string) {
+  return eligibleQueuedVersions(db, Prisma.sql`id = ${versionId}::uuid`)
+}
+
+export async function findVersionsToReconcile(db: PrismaClient, boot: boolean) {
+  // Clearing live leases on boot is safe only with the single worker process in Compose.
+  const reset = await db.$queryRaw<{ id: string }[]>`
+    UPDATE document_versions
+    SET status = 'queued', enqueued_at = NULL, lease_expires_at = NULL
+    WHERE status = 'extracting'
+      AND (${boot} OR lease_expires_at <= clock_timestamp())
+    RETURNING id
+  `
+  const resetIds = reset.length
+    ? Prisma.sql`OR id IN (${Prisma.join(reset.map(({ id }) => Prisma.sql`${id}::uuid`))})`
+    : Prisma.empty
+  return eligibleQueuedVersions(db, Prisma.sql`(
+    COALESCE(enqueued_at, created_at) <= clock_timestamp() - interval '5 seconds'
+    ${resetIds}
+  )`)
 }
 
 export function findNextQueuedVersion(db: PrismaClient, documentId: string) {

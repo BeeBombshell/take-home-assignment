@@ -12,7 +12,7 @@ import { createExtractionProvider, readProviderConfiguration } from '../src/prov
 import { fakeProvider, fixtureCases, invoiceFields, readExpectedFields, readPdf } from './fixture-cases.js'
 
 async function until(condition: () => Promise<boolean>, message: string) {
-  const deadline = Date.now() + 10_000
+  const deadline = Date.now() + 25_000
   do {
     if (await condition()) return
     await delay(50)
@@ -57,7 +57,7 @@ test('Phase 3 worker on a fresh, dedicated Compose database and queue', async (t
 
     await t.test('rejects duplicate claims and rolls back both stale terminal outcomes', async () => {
       const { versions: [{ id }] } = await makeDocument(invoice)
-      const claims = await Promise.all([claimVersion(db, id), claimVersion(db, id)])
+      const claims = await Promise.all([claimVersion(db, id, 1), claimVersion(db, id, 1)])
       const claimed = claims.filter((claim) => claim !== undefined)
       assert.equal(claimed.length, 1)
       const [old] = claimed
@@ -81,7 +81,8 @@ test('Phase 3 worker on a fresh, dedicated Compose database and queue', async (t
       assert.deepEqual(expired.extractionRuns, [])
 
       await db.documentVersion.update({ where: { id }, data: { status: 'queued' } })
-      const current = await claimVersion(db, id)
+      assert.equal(await claimVersion(db, id, 1), undefined)
+      const current = await claimVersion(db, id, 2)
       assert.ok(current)
       assert.equal(current.attempt, 2)
       assert.equal(await persistExtraction(db, old, run, result), false)
@@ -204,6 +205,28 @@ test('Phase 3 worker on a fresh, dedicated Compose database and queue', async (t
         assert.equal(run.model, 'test-model')
         assert.equal(run.temperature, 0.25)
         assert.equal(run.rawResponse, body)
+      } finally {
+        await worker.close()
+      }
+    })
+
+    await t.test('periodically recovers missing jobs and expired leases while respecting live leases', async () => {
+      const worker = startExtractionWorker({ db, redisUrl, expectedFields, logger, provider: fakeProvider(invoiceFields) })
+      try {
+        await worker.ready
+        const { versions: [missingJob] } = await makeDocument(invoice)
+        const { versions: [expired] } = await makeDocument(invoice)
+        const { versions: [live] } = await makeDocument(invoice)
+        assert.ok(await claimVersion(db, expired.id, 1))
+        assert.ok(await claimVersion(db, live.id, 1))
+        await db.$executeRaw`UPDATE document_versions SET lease_expires_at = now() - interval '1 second' WHERE id = ${expired.id}::uuid`
+
+        await until(async () => (await readVersion(expired.id)).status === 'extracted'
+          && (await readVersion(missingJob.id)).status === 'extracted', 'Periodic reconciliation did not recover both versions')
+        assert.equal((await readVersion(expired.id)).attempt, 2)
+        assert.equal((await readVersion(missingJob.id)).attempt, 1)
+        assert.equal((await readVersion(live.id)).status, 'extracting')
+        assert.equal((await readVersion(live.id)).attempt, 1)
       } finally {
         await worker.close()
       }

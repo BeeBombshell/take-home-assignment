@@ -5,6 +5,7 @@ export type { ExtractionOutput, ProviderOutput } from './extraction-output.js'
 
 export function extractionJobOptions(versionId: string, attempt: number) {
   return {
+    // BullMQ ignores re-adds while a finished job with the same ID still exists.
     jobId: `extract:${versionId}:${attempt + 1}`,
     attempts: 1,
     removeOnComplete: true,
