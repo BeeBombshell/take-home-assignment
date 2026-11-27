@@ -9,7 +9,7 @@ test('API responds to the health check', async () => {
   const db = createDatabase('postgresql://localhost/unused')
   const app = createApp({
     db,
-    documentTypes: new Set(),
+    expectedFields: {},
     enqueue: async () => {},
     logger: pino({ level: 'silent' }),
   })

@@ -6,11 +6,15 @@ import { fileURLToPath } from 'node:url'
 import {
   documentDetailSchema,
   documentListSchema,
+  documentTypesResponseSchema,
   documentUploadResponseSchema,
+  expectedFieldsSchema,
+  versionIdSchema,
 } from '@lomi/contracts'
 
 const root = new URL('../../../', import.meta.url)
 const baseUrl = `http://127.0.0.1:${process.env.API_PORT ?? '3000'}`
+const proxyUrl = `http://127.0.0.1:${process.env.WEB_PORT ?? '5173'}/api`
 const invoiceId = 'doc-invoice-001'
 
 function compose(...args: string[]) {
@@ -21,11 +25,11 @@ function sql(query: string) {
   return compose('exec', '-T', 'postgres', 'psql', '-XAt', '-v', 'ON_ERROR_STOP=1', '-U', 'lomi', '-d', 'lomi', '-c', query)
 }
 
-async function upload(path: string, bytes: Uint8Array<ArrayBuffer>, type?: string) {
+async function upload(path: string, bytes: Uint8Array<ArrayBuffer>, type?: string, origin = baseUrl) {
   const form = new FormData()
   if (type !== undefined) form.set('type', type)
   form.set('file', new Blob([bytes], { type: 'application/pdf' }), 'test.pdf')
-  return fetch(`${baseUrl}${path}`, { method: 'POST', body: form })
+  return fetch(`${origin}${path}`, { method: 'POST', body: form })
 }
 
 async function detail(id: string) {
@@ -38,11 +42,11 @@ async function detail(id: string) {
   return documentDetailSchema.parse(body)
 }
 
-test('Phase 2 document API on a fresh Compose project', async (t) => {
+test('Document API and web proxy on a fresh Compose project', async (t) => {
   const firstPdf = await readFile(new URL('fixtures/documents/invoice-001.pdf', root))
   const secondPdf = await readFile(new URL('fixtures/documents/invoice-001.v2.pdf', root))
   const isFresh = sql('SELECT count(*) FROM documents') === '3' && sql('SELECT count(*) FROM document_versions') === '3'
-  assert.ok(isFresh, 'Run against a fresh Phase 2 Compose project')
+  assert.ok(isFresh, 'Run against a fresh Compose project with the worker stopped')
 
   await t.test('seeds version 1 without creating Redis jobs', async () => {
     const response = await fetch(`${baseUrl}/documents`)
@@ -61,6 +65,15 @@ test('Phase 2 document API on a fresh Compose project', async (t) => {
   })
   const { currentVersion: seededInvoiceVersion } = await detail(invoiceId)
   assert.ok(seededInvoiceVersion)
+
+  await t.test('lists all configured document types and their expected field keys through the proxy', async () => {
+    const manifest = expectedFieldsSchema.parse(JSON.parse(await readFile(new URL('fixtures/expected-fields.json', root), 'utf8')))
+    const response = await fetch(`${proxyUrl}/document-types`)
+    assert.equal(response.status, 200)
+    assert.match(response.headers.get('content-type') ?? '', /^application\/json/)
+    assert.deepEqual(documentTypesResponseSchema.parse(await response.json()),
+      Object.entries(manifest).map(([key, fields]) => ({ key, fieldKeys: fields.map(({ field }) => field) })))
+  })
 
   await t.test('validates document type, file contents, size and IDs', async () => {
     assert.equal((await upload('/documents', firstPdf, 'toString')).status, 400)
@@ -95,6 +108,31 @@ test('Phase 2 document API on a fresh Compose project', async (t) => {
     assert.deepEqual(body.versions.map(({ versionNo, status }) => [versionNo, status]), [[2, 'queued'], [1, 'queued']])
     assert.equal(body.currentVersion?.id, version.id)
     assert.deepEqual(body.values, [])
+  })
+
+  await t.test('accepts a small PDF and preserves readable 413 errors through the proxy', async () => {
+    const response = await upload('/documents', firstPdf, 'invoice', proxyUrl)
+    assert.equal(response.status, 201)
+    const { documentId, version } = documentUploadResponseSchema.parse(await response.json())
+    assert.ok(versionIdSchema.safeParse(documentId).success)
+    assert.equal(version.versionNo, 1)
+    assert.equal(version.status, 'queued')
+    const detailResponse = await fetch(`${proxyUrl}/documents/${documentId}`)
+    assert.equal(detailResponse.status, 200)
+    const uploaded = documentDetailSchema.parse(await detailResponse.json())
+    assert.deepEqual(uploaded.currentVersion, version)
+
+    const oversized = new Uint8Array(10 * 1024 * 1024 + 1)
+    oversized.set(firstPdf)
+    const rejected = await Promise.all([
+      upload('/documents', oversized, 'invoice', proxyUrl),
+      upload(`/documents/${documentId}/versions`, oversized, undefined, proxyUrl),
+    ])
+    for (const rejection of rejected) {
+      assert.equal(rejection.status, 413)
+      assert.deepEqual(await rejection.json(), { error: 'PDF exceeds the 10 MiB limit' })
+    }
+    assert.equal((await detail(documentId)).versions.length, 1)
   })
 
   await t.test('numbers concurrent uploads and reads progress from the latest version only', async () => {

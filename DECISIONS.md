@@ -125,3 +125,15 @@ The reviewable version is the latest extracted version with no later queued or e
 The latest review determines the effective value. Approval uses the original extracted value, including null for a gap. Correction uses the reviewer-supplied value. A fresh review of a carried value clears its carried flag while retaining its previous-value link and carried review row. Progress assigns each extracted field to exactly one bucket. Carried values count in the carried-over bucket even when their review state is approved or corrected.
 
 `GET /documents/:id` returns the latest upload as `currentVersion` and exposes `reviewableVersionId` separately. Pass `?versionId=<uuid>` to select historical values. The response identifies that selection with `selectedVersionId` and includes each selected value's effective value, review history, and linked previous value with its latest review. The list, detail progress, and `GET /documents/:id/progress` count fields on the latest upload, which has zero stored fields while queued, extracting, or failed.
+
+## Phase 6 API and web audit
+
+Browser requests use the same-origin `/api/` prefix. Vite's dev and preview servers strip `/api` and forward the request to the API. Compose sets `API_PROXY_TARGET` to `http://api:3000`. Local Vite defaults to `http://127.0.0.1:3000`. The proxy preserves the API response status and body, including the readable JSON error `{"error":"PDF exceeds the 10 MiB limit"}` for oversized PDFs.
+
+`GET /document-types` returns an array of `{ key, fieldKeys }` objects in fixture order. The API loads the catalog from `fixtures/expected-fields.json` at startup and uses the same keys to validate new uploads.
+
+Document routes use `documents.id`, a public text identifier. For a seeded document, the seeder writes the manifest ID into both `id` and `manifest_id`. For example, `doc-invoice-001` is the public ID and also the seed's unique key. A user upload receives a generated UUID in `id` and leaves `manifest_id` null. The UI treats document IDs as opaque strings. Version, value, and review IDs are UUIDs.
+
+`deriveValueState` gives the UI one display state in priority order. Carried values display as carried. Direct approvals and corrections display their review state. Pending gaps display as gaps. A pending value with a previous review displays as changed. Other pending values display as pending. The persisted review state and carried flag still determine progress. The API exposes the stored evidence quote for each value. Parsed text stays in Postgres, and quote highlighting is outside this phase.
+
+Run the API integration suite against a fresh Compose project with `docker compose up -d --build --wait api redis web` and the worker stopped. Use the same `COMPOSE_PROJECT_NAME`, `API_PORT`, and `WEB_PORT` when running `pnpm --filter @lomi/api test:integration` on the host. The suite checks the catalog and multipart uploads through the web origin. The worker integration suite pins v2 in queued and extracting states and verifies that a rejected v1 review leaves its rows, review states, and progress intact.

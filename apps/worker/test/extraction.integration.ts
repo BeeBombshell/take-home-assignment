@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { documentDetailSchema, documentUploadResponseSchema, progressSchema, reviewSchema } from '@lomi/contracts'
 import type { ReviewRequest } from '@lomi/contracts'
-import { extractionJobOptions } from '@lomi/core'
+import { countProgress, extractionJobOptions } from '@lomi/core'
 import { createDatabase } from '@lomi/db'
 import { Queue } from 'bullmq'
 import { Redis } from 'ioredis'
@@ -413,10 +413,34 @@ test('Worker on a fresh, dedicated Compose database and queue', async (t) => {
         const first = await uploadInvoice()
         await until(async () => (await readVersion(first.id)).status === 'extracted', 'Invoice v1 did not extract')
         const { documentId } = await readVersion(first.id)
-        const v1 = await checkProgress(documentId, 5, 0, 0, 0)
+        const initial = await checkProgress(documentId, 5, 0, 0, 0)
+        const dueDate = initial.values.find(({ fieldKey }) => fieldKey === 'due_date')
+        assert.ok(dueDate)
+        await review(dueDate.id, { action: 'approve' })
+        const v1 = await checkProgress(documentId, 4, 1, 0, 0)
         const vendor = v1.values.find(({ fieldKey }) => fieldKey === 'vendor_name')
         assert.ok(vendor)
 
+        const readV1ReviewState = () => db.extractedValue.findMany({
+          where: { versionId: first.id },
+          orderBy: { fieldKey: 'asc' },
+          select: { id: true, reviewState: true, carriedOver: true, reviews: { orderBy: { id: 'asc' } } },
+        })
+        const before = await readV1ReviewState()
+        async function assertReadOnly(status: 'queued' | 'extracting', rejection: Response) {
+          assert.equal(rejection.status, 409)
+          assert.deepEqual(await rejection.json(), { error: 'This version is currently read-only' })
+          const current = await checkProgress(documentId, 0, 0, 0, 0)
+          assert.equal(current.currentVersion?.versionNo, 2)
+          assert.equal(current.currentVersion.status, status)
+          assert.equal(current.reviewableVersionId, null)
+          const after = await readV1ReviewState()
+          assert.deepEqual(after, before, 'Rejected review changed v1 review rows or review state')
+          assert.deepEqual(countProgress(after), v1.progress)
+          assert.deepEqual((await detail(documentId, first.id)).values, v1.values)
+        }
+
+        await queue.pause()
         // Queue the upload on a held document lock, then queue the review behind it.
         const locked = Promise.withResolvers<void>()
         const unlock = Promise.withResolvers<void>()
@@ -449,9 +473,12 @@ test('Worker on a fresh, dedicated Compose database and queue', async (t) => {
         }
         assert.ok(upload && staleReview)
         const second = await upload
-        assert.equal((await staleReview).status, 409)
-        assert.equal((await checkProgress(documentId, 0, 0, 0, 0)).reviewableVersionId, null)
-        assert.deepEqual((await detail(documentId, first.id)).values, v1.values)
+        assert.equal((await readVersion(second.id)).status, 'queued')
+        await assertReadOnly('queued', await staleReview)
+
+        await queue.resume()
+        await until(async () => (await readVersion(second.id)).status === 'extracting', 'Invoice v2 did not start')
+        await assertReadOnly('extracting', await postReview(vendor.id, { action: 'approve' }))
 
         failRevision.resolve()
         await until(async () => (await readVersion(second.id)).status === 'failed', 'Invoice v2 did not fail')
@@ -461,8 +488,7 @@ test('Worker on a fresh, dedicated Compose database and queue', async (t) => {
         const reopened = await review(vendor.id, { action: 'correct', correctedValue: 'Updated Vendor' })
         const historical = await detail(documentId, first.id)
         assert.deepEqual(historical.values.find(({ id }) => id === vendor.id)?.reviews, [reopened])
-        assert.equal(historical.values.filter(({ reviewState }) => reviewState === 'pending').length, 4)
-        assert.equal(historical.values.filter(({ reviewState }) => reviewState === 'corrected').length, 1)
+        assert.deepEqual(countProgress(historical.values), { pending: 3, approved: 1, corrected: 1, carriedOver: 0 })
         assert.equal((await checkProgress(documentId, 0, 0, 0, 0)).reviewableVersionId, first.id)
 
         await retry(second.id)
@@ -479,7 +505,11 @@ test('Worker on a fresh, dedicated Compose database and queue', async (t) => {
       } finally {
         failRevision.resolve()
         allowRetry.resolve()
-        await worker.close()
+        try {
+          await worker.close()
+        } finally {
+          await queue.resume()
+        }
       }
     })
 

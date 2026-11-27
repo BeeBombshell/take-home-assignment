@@ -1,5 +1,5 @@
 import { documentIdSchema, documentUploadFieldsSchema, reviewRequestSchema, versionIdSchema } from '@lomi/contracts'
-import type { DocumentUploadResponse } from '@lomi/contracts'
+import type { DocumentTypesResponse, DocumentUploadResponse, ExpectedFields } from '@lomi/contracts'
 import { hasPdfMagic, maxPdfBytes } from '@lomi/core'
 import type { PrismaClient } from '@lomi/db'
 import express from 'express'
@@ -36,13 +36,17 @@ function uploadedPdf(request: Request) {
 
 type AppDependencies = {
   db: PrismaClient
-  documentTypes: ReadonlySet<string>
+  expectedFields: ExpectedFields
   enqueue: (versionId: string, attempt: number) => Promise<void>
   logger: Logger
 }
 
-export function createApp({ db, documentTypes, enqueue, logger }: AppDependencies) {
+export function createApp({ db, expectedFields, enqueue, logger }: AppDependencies) {
   const app = express()
+  const documentTypes: DocumentTypesResponse = Object.entries(expectedFields).map(([key, fields]) => ({
+    key,
+    fieldKeys: fields.map(({ field }) => field),
+  }))
 
   app.get('/health', (_request, response) => {
     response.json({ status: 'ok' })
@@ -78,7 +82,7 @@ export function createApp({ db, documentTypes, enqueue, logger }: AppDependencie
 
   app.post('/documents', upload, async (request, response) => {
     const fields = documentUploadFieldsSchema.safeParse(request.body)
-    if (!fields.success || !documentTypes.has(fields.data.type)) {
+    if (!fields.success || !Object.hasOwn(expectedFields, fields.data.type)) {
       response.status(400).json({ error: 'Unsupported document type' })
       return
     }
@@ -115,6 +119,10 @@ export function createApp({ db, documentTypes, enqueue, logger }: AppDependencie
 
   app.get('/documents', async (_request, response) => {
     response.json(await listDocuments(db))
+  })
+
+  app.get('/document-types', (_request, response) => {
+    response.json(documentTypes)
   })
 
   app.post('/versions/:versionId/retry', async (request, response) => {

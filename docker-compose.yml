@@ -97,6 +97,8 @@ services:
       context: .
       target: web
     init: true
+    environment:
+      API_PROXY_TARGET: http://api:3000
     ports:
       - '127.0.0.1:${WEB_PORT:-5173}:5173'
     depends_on:

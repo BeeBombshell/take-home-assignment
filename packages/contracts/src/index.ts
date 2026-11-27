@@ -7,6 +7,15 @@ export const expectedFieldsSchema = z.record(z.string(), z.array(z.object({
   field: z.string().min(1),
   type: z.string().min(1),
 })))
+export type ExpectedFields = z.infer<typeof expectedFieldsSchema>
+
+export const documentTypeSchema = z.object({
+  key: z.string(),
+  fieldKeys: z.array(z.string()),
+})
+export const documentTypesResponseSchema = z.array(documentTypeSchema)
+export type DocumentType = z.infer<typeof documentTypeSchema>
+export type DocumentTypesResponse = z.infer<typeof documentTypesResponseSchema>
 
 export const documentUploadFieldsSchema = z.object({ type: z.string().min(1) })
 
@@ -102,6 +111,20 @@ export type Version = z.infer<typeof versionSchema>
 export type ExtractedValue = z.infer<typeof extractedValueSchema>
 export type Review = z.infer<typeof reviewSchema>
 export type ReviewRequest = z.infer<typeof reviewRequestSchema>
+
+export type ValueState = 'carried' | 'approved' | 'corrected' | 'gap' | 'changed' | 'pending'
+
+type ValueForState = Pick<ExtractedValue, 'carriedOver' | 'reviewState' | 'gapReason'> & {
+  previousValue: Pick<NonNullable<ExtractedValue['previousValue']>, 'review'> | null
+}
+
+export function deriveValueState(value: ValueForState): ValueState {
+  if (value.carriedOver) return 'carried'
+  if (value.reviewState !== 'pending') return value.reviewState
+  if (value.gapReason !== null) return 'gap'
+  if (value.previousValue?.review) return 'changed'
+  return 'pending'
+}
 
 export const fixtureManifestSchema = z.array(z.object({
   id: documentIdSchema,

@@ -16,7 +16,7 @@ async function start() {
   const queue = createExtractionQueue(process.env.REDIS_URL ?? 'redis://127.0.0.1:6379')
   const app = createApp({
     db,
-    documentTypes: new Set(Object.keys(expectedFields)),
+    expectedFields,
     enqueue: queue.enqueue,
     logger,
   })
