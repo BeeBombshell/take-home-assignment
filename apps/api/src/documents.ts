@@ -1,5 +1,5 @@
-import type { DocumentDetail, DocumentSummary, Version } from '@lomi/contracts'
-import { countProgress } from '@lomi/core'
+import type { DocumentDetail, DocumentSummary, ExtractedValue, Review, ReviewRequest, Version } from '@lomi/contracts'
+import { countProgress, effectiveValue, reviewableVersionId } from '@lomi/core'
 import { Prisma } from '@lomi/db'
 import type { PrismaClient } from '@lomi/db'
 
@@ -15,10 +15,52 @@ const valueColumns = {
   previousValueId: true,
   ...progressColumns,
 } as const
+const reviewColumns = {
+  id: true, action: true, correctedValue: true, note: true, carriedFromReviewId: true, createdAt: true,
+} as const
+const orderedReviews = {
+  orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }],
+  select: reviewColumns,
+}
+const detailValueColumns = {
+  ...valueColumns,
+  reviews: orderedReviews,
+  previousValue: { select: { ...valueColumns, reviews: { ...orderedReviews, take: 1 } } },
+} as const
 
 type DocumentRow = Prisma.DocumentGetPayload<{ select: typeof documentColumns }>
 type VersionRow = Prisma.DocumentVersionGetPayload<{ select: typeof versionColumns }>
 type ProgressRow = Prisma.ExtractedValueGetPayload<{ select: typeof progressColumns }>
+type ReviewRow = Prisma.ReviewGetPayload<{ select: typeof reviewColumns }>
+type DetailValueRow = Prisma.ExtractedValueGetPayload<{ select: typeof detailValueColumns }>
+
+function reviewResponse(review: ReviewRow): Review {
+  return { ...review, createdAt: review.createdAt.toISOString() }
+}
+
+function valueWithReview({ reviews, ...value }: NonNullable<DetailValueRow['previousValue']>) {
+  const [latest] = reviews
+  return {
+    ...value,
+    effectiveValue: effectiveValue(value.value, latest),
+    review: latest ? reviewResponse(latest) : null,
+  }
+}
+
+function valueResponse({ previousValue, ...value }: DetailValueRow): ExtractedValue {
+  return {
+    ...valueWithReview(value),
+    reviews: value.reviews.map(reviewResponse),
+    previousValue: previousValue ? valueWithReview(previousValue) : null,
+  }
+}
+
+async function lockDocument(transaction: Prisma.TransactionClient, documentId: string) {
+  const [document] = await transaction.$queryRaw<{ id: string }[]>`
+    SELECT id FROM documents WHERE id = ${documentId} FOR UPDATE
+  `
+  return document
+}
 
 function versionResponse(version: VersionRow): Version {
   return { ...version, createdAt: version.createdAt.toISOString() }
@@ -47,24 +89,22 @@ async function insertVersion(transaction: Prisma.TransactionClient, documentId: 
 export type QueuedVersion = Awaited<ReturnType<typeof insertVersion>>
 
 export async function retryVersion(db: PrismaClient, id: string) {
-  const record = await db.documentVersion.updateManyAndReturn({
-    where: { id, status: 'failed' },
-    data: {
-      status: 'queued', error: null, enqueuedAt: null, leaseExpiresAt: null,
-    },
-    select: { ...versionColumns, documentId: true, attempt: true },
-  })
-  const [retried] = record
-  if (retried) {
-    const { attempt, documentId, ...version } = retried
-    return { documentId, version: versionResponse(version), attempt }
-  }
-  const current = await db.documentVersion.findUnique({
-    where: { id }, select: { ...versionColumns, documentId: true },
-  })
-  if (!current) return null
-  const { documentId, ...version } = current
-  return { documentId, version: versionResponse(version), attempt: null }
+  return db.$transaction(async (transaction) => {
+    const target = await transaction.documentVersion.findUnique({ where: { id }, select: { documentId: true } })
+    if (!target) return null
+    await lockDocument(transaction, target.documentId)
+    const [retried] = await transaction.documentVersion.updateManyAndReturn({
+      where: { id, status: 'failed' },
+      data: { status: 'queued', error: null, enqueuedAt: null, leaseExpiresAt: null },
+      select: { ...versionColumns, attempt: true },
+    })
+    if (retried) {
+      const { attempt, ...version } = retried
+      return { ...target, version: versionResponse(version), attempt }
+    }
+    const current = await transaction.documentVersion.findUniqueOrThrow({ where: { id }, select: versionColumns })
+    return { ...target, version: versionResponse(current), attempt: null }
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted })
 }
 
 export function createDocument(db: PrismaClient, type: string, title: string, pdf: Buffer) {
@@ -76,9 +116,7 @@ export function createDocument(db: PrismaClient, type: string, title: string, pd
 
 export function createVersion(db: PrismaClient, documentId: string, pdf: Buffer) {
   return db.$transaction(async (transaction) => {
-    const [document] = await transaction.$queryRaw<{ id: string }[]>`
-      SELECT id FROM documents WHERE id = ${documentId} FOR UPDATE
-    `
+    const document = await lockDocument(transaction, documentId)
     if (!document) return null
     const latest = await transaction.documentVersion.findFirst({
       where: { documentId },
@@ -110,7 +148,7 @@ export function listDocuments(db: PrismaClient): Promise<DocumentSummary[]> {
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
 }
 
-export function getDocument(db: PrismaClient, id: string): Promise<DocumentDetail | null> {
+export function getDocument(db: PrismaClient, id: string, versionId?: string): Promise<DocumentDetail | null> {
   return db.$transaction(async (transaction) => {
     const row = await transaction.document.findUnique({
       where: { id },
@@ -123,15 +161,73 @@ export function getDocument(db: PrismaClient, id: string): Promise<DocumentDetai
 
     const { versions, ...document } = row
     const [current] = versions
-    const values = current ? await transaction.extractedValue.findMany({
-      where: { versionId: current.id },
+    const selected = versionId ? versions.find((version) => version.id === versionId) : current
+    if (versionId && !selected) return null
+    const values = selected ? await transaction.extractedValue.findMany({
+      where: { versionId: selected.id },
       orderBy: { fieldKey: 'asc' },
-      select: valueColumns,
+      select: detailValueColumns,
     }) : []
+    const currentValues = current && selected?.id !== current.id
+      ? await transaction.extractedValue.findMany({ where: { versionId: current.id }, select: progressColumns })
+      : values
     return {
-      ...summary(document, current, values),
+      ...summary(document, current, currentValues),
+      reviewableVersionId: reviewableVersionId(versions),
+      selectedVersionId: selected?.id ?? null,
       versions: versions.map(versionResponse),
-      values,
+      values: values.map(valueResponse),
     }
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
+}
+
+export async function getDocumentProgress(db: PrismaClient, id: string) {
+  const [document] = await db.$transaction([db.document.findUnique({
+    where: { id },
+    select: {
+      versions: {
+        orderBy: { versionNo: 'desc' },
+        take: 1,
+        select: { values: { select: progressColumns } },
+      },
+    },
+  })], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
+  return document ? countProgress(document.versions[0]?.values ?? []) : null
+}
+
+export function reviewValue(db: PrismaClient, id: string, review: ReviewRequest) {
+  return db.$transaction(async (transaction) => {
+    const target = await transaction.extractedValue.findUnique({
+      where: { id }, select: { versionId: true, version: { select: { documentId: true } } },
+    })
+    if (!target) return { status: 'not_found' } as const
+    const { documentId } = target.version
+    await lockDocument(transaction, documentId)
+    const candidate = await transaction.documentVersion.findFirst({
+      where: { documentId, status: { not: 'failed' } },
+      orderBy: { versionNo: 'desc' },
+      select: { id: true, status: true },
+    })
+    if (!candidate || reviewableVersionId([candidate]) !== target.versionId) return { status: 'conflict' } as const
+
+    const latest = await transaction.review.findFirst({ where: { valueId: id }, ...orderedReviews })
+    // The document lock serializes clicks. Advance the timestamp even if two reviews share a clock tick.
+    const createdAt = new Date(Math.max(Date.now(), latest ? latest.createdAt.getTime() + 1 : 0))
+    const corrected = review.action === 'correct'
+    const created = await transaction.review.create({
+      data: {
+        valueId: id,
+        action: review.action,
+        correctedValue: corrected ? review.correctedValue : null,
+        note: corrected ? review.note : null,
+        createdAt,
+      },
+      select: reviewColumns,
+    })
+    await transaction.extractedValue.update({
+      where: { id },
+      data: { reviewState: corrected ? 'corrected' : 'approved', carriedOver: false },
+    })
+    return { status: 'created', review: reviewResponse(created) } as const
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted })
 }

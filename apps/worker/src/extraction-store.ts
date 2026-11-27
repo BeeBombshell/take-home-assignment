@@ -1,3 +1,4 @@
+import { decideCarry } from '@lomi/core'
 import type { ExtractedField } from '@lomi/core'
 import { Prisma } from '@lomi/db'
 import type { PrismaClient } from '@lomi/db'
@@ -7,6 +8,7 @@ import type { ProviderMetadata } from './provider.js'
 type ClaimedVersion = {
   id: string
   documentId: string
+  versionNo: number
   documentType: string
   pdf: Uint8Array
   attempt: number
@@ -41,7 +43,8 @@ export function claimVersion(db: PrismaClient, versionId: string, attempt: numbe
         AND candidate.status = 'queued'
         AND candidate.attempt = ${attempt - 1}
         AND ${noBlockingVersion}
-      RETURNING candidate.id, candidate.document_id AS "documentId", candidate.pdf, candidate.attempt,
+      RETURNING candidate.id, candidate.document_id AS "documentId", candidate.version_no AS "versionNo",
+        candidate.pdf, candidate.attempt,
         (SELECT type FROM documents WHERE id = candidate.document_id) AS "documentType"
     `
     return version
@@ -69,6 +72,51 @@ type ExtractionResult =
 
 class StaleClaim extends Error {}
 
+async function persistValues(
+  tx: Prisma.TransactionClient,
+  version: ClaimedVersion,
+  { parsedText, values }: Extract<ExtractionResult, { status: 'extracted' }>,
+) {
+  if (!values.length) return
+  const base = await tx.documentVersion.findFirst({
+    where: { documentId: version.documentId, versionNo: { lt: version.versionNo }, status: 'extracted' },
+    orderBy: { versionNo: 'desc' },
+    select: {
+      values: { include: { reviews: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1 } } },
+    },
+  })
+  const previousByField = new Map(base?.values.map((value) => [value.fieldKey, value]))
+  const data = values.map((value) => {
+    const previous = previousByField.get(value.fieldKey) ?? null
+    const review = previous?.reviews[0] ?? null
+    const next = { ...value, gapReason: value.gapReason?.replaceAll('\0', '') ?? null }
+    const { carry } = decideCarry(previous, review, next, parsedText)
+    return {
+      ...next,
+      versionId: version.id,
+      previousValueId: previous?.id ?? null,
+      carriedOver: carry,
+      reviewState: carry && previous ? previous.reviewState : 'pending' as const,
+    }
+  })
+  const inserted = await tx.extractedValue.createManyAndReturn({
+    data,
+    skipDuplicates: true,
+    select: { id: true, fieldKey: true, carriedOver: true },
+  })
+  const reviews = inserted.flatMap(({ id, fieldKey, carriedOver }) => {
+    const review = carriedOver ? previousByField.get(fieldKey)?.reviews[0] : null
+    return review ? [{
+      valueId: id,
+      action: review.action,
+      correctedValue: review.correctedValue,
+      note: review.note,
+      carriedFromReviewId: review.id,
+    }] : []
+  })
+  if (reviews.length) await tx.review.createMany({ data: reviews })
+}
+
 export async function persistExtraction(
   db: PrismaClient,
   version: ClaimedVersion,
@@ -87,19 +135,7 @@ export async function persistExtraction(
 
       if (result.status === 'extracted') {
         await tx.documentVersion.update({ where: { id: version.id }, data: { parsedText: result.parsedText } })
-        if (result.values.length) {
-          const rows = result.values.map(({ fieldKey, value, evidenceQuote, gapReason }) => Prisma.sql`
-            (${version.id}::uuid, ${fieldKey}, ${value}, ${evidenceQuote}, ${gapReason?.replaceAll('\0', '') ?? null},
-             'pending', false, NULL)
-          `)
-          await tx.$executeRaw`
-            INSERT INTO extracted_values
-              (version_id, field_key, value, evidence_quote, gap_reason, review_state, carried_over, previous_value_id)
-            VALUES ${Prisma.join(rows)}
-            ON CONFLICT (version_id, field_key) DO NOTHING
-          `
-        }
-        // Phase 5: link previous values and apply qualifying carry-over in this transaction.
+        await persistValues(tx, version, result)
       }
 
       await tx.extractionRun.create({

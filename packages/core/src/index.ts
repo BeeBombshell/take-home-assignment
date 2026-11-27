@@ -1,4 +1,6 @@
 export { normalize, validateEvidence, validateExtractedFields } from './evidence.js'
+export { decideCarry } from './carry.js'
+export { effectiveValue, reviewableVersionId } from './review.js'
 export type { ExtractedField } from './evidence.js'
 export { parseExtractionOutput, responseJsonSchema } from './extraction-output.js'
 export type { ExtractionOutput, ProviderOutput } from './extraction-output.js'

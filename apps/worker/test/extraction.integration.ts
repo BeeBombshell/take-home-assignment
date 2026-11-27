@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { documentUploadResponseSchema } from '@lomi/contracts'
+import { documentDetailSchema, documentUploadResponseSchema, progressSchema, reviewSchema } from '@lomi/contracts'
+import type { ReviewRequest } from '@lomi/contracts'
 import { extractionJobOptions } from '@lomi/core'
 import { createDatabase } from '@lomi/db'
 import { Queue } from 'bullmq'
@@ -59,6 +61,53 @@ test('Worker on a fresh, dedicated Compose database and queue', async (t) => {
     const response = await fetch(`${apiUrl}/documents`, { method: 'POST', body: form })
     assert.equal(response.status, 201)
     return documentUploadResponseSchema.parse(await response.json()).version
+  }
+
+  async function uploadRevision(documentId: string) {
+    const form = new FormData()
+    form.set('file', new Blob([revised], { type: 'application/pdf' }), 'invoice-001.v2.pdf')
+    const response = await fetch(`${apiUrl}/documents/${documentId}/versions`, { method: 'POST', body: form })
+    assert.equal(response.status, 201)
+    return documentUploadResponseSchema.parse(await response.json()).version
+  }
+
+  async function detail(documentId: string, versionId?: string) {
+    const url = new URL(`/documents/${documentId}`, apiUrl)
+    if (versionId) url.searchParams.set('versionId', versionId)
+    const response = await fetch(url)
+    assert.equal(response.status, 200)
+    return documentDetailSchema.parse(await response.json())
+  }
+
+  async function checkProgress(documentId: string, ...counts: [number, number, number, number]) {
+    const [pending, approved, corrected, carriedOver] = counts
+    const current = await detail(documentId)
+    const response = await fetch(`${apiUrl}/documents/${documentId}/progress`)
+    assert.equal(response.status, 200)
+    const expected = { pending, approved, corrected, carriedOver }
+    assert.deepEqual(progressSchema.parse(await response.json()), expected)
+    assert.deepEqual(current.progress, expected)
+    assert.equal(Object.values(current.progress).reduce((sum, count) => sum + count, 0), current.values.length)
+    return current
+  }
+
+  function postReview(valueId: string, body: ReviewRequest) {
+    return fetch(`${apiUrl}/values/${valueId}/review`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  }
+
+  async function review(valueId: string, body: ReviewRequest) {
+    const response = await postReview(valueId, body)
+    assert.equal(response.status, 201)
+    return reviewSchema.parse(await response.json())
+  }
+
+  function extractInvoice(prompt: string) {
+    const fields = prompt.includes('2025-11-13') ? fixtureCases[1].fields : invoiceFields
+    return fakeProvider(fields).extract(prompt)
   }
 
   async function retry(id: string) {
@@ -159,9 +208,11 @@ test('Worker on a fresh, dedicated Compose database and queue', async (t) => {
           assert.ok(version.extractionRuns[0].prompt?.includes(version.parsedText ?? 'invalid'))
           assert.equal(version.extractionRuns[0].rawResponse, JSON.stringify({ fields: invoiceFields }))
           assert.equal(version.values.length, expectedFields.invoice.length)
-          assert.ok(version.values.every(({ reviewState, carriedOver, previousValueId }) =>
-            reviewState === 'pending' && !carriedOver && previousValueId === null))
+          assert.ok(version.values.every(({ reviewState, carriedOver }) => reviewState === 'pending' && !carriedOver))
         }
+        assert.ok(original.values.every(({ previousValueId }) => previousValueId === null))
+        const previousIds = new Map(original.values.map(({ fieldKey, id }) => [fieldKey, id]))
+        assert.ok(current.values.every(({ fieldKey, previousValueId }) => previousValueId === previousIds.get(fieldKey)))
         assert.ok(original.values.every(({ gapReason }) => gapReason === null))
         assert.deepEqual(current.values.filter(({ gapReason }) => gapReason !== null)
           .map(({ fieldKey, value, gapReason }) => [fieldKey, value, gapReason]).sort(), [
@@ -169,6 +220,265 @@ test('Worker on a fresh, dedicated Compose database and queue', async (t) => {
           ['total_amount', null, 'evidence_not_in_text'],
         ])
       } finally {
+        await worker.close()
+      }
+    })
+
+    await t.test('carries seeded invoice reviews through revisions and repeated persistence', async () => {
+      const documentId = 'doc-invoice-001'
+      const worker = startExtractionWorker({
+        db, redisUrl, expectedFields, logger,
+        provider: { ...fakeProvider(invoiceFields), extract: extractInvoice },
+      })
+      try {
+        await worker.ready
+        const original = await checkProgress(documentId, 5, 0, 0, 0)
+        const first = original.currentVersion
+        assert.ok(first)
+        assert.equal(first.versionNo, 1)
+        assert.equal(original.reviewableVersionId, first.id)
+        const vendor = original.values.find(({ fieldKey }) => fieldKey === 'vendor_name')
+        assert.ok(vendor?.value)
+        assert.equal((await postReview(randomUUID(), { action: 'approve' })).status, 404)
+        assert.equal((await postReview(vendor.id, { action: 'correct', correctedValue: ' \t ' })).status, 400)
+        await checkProgress(documentId, 5, 0, 0, 0)
+
+        const correction = { action: 'correct', correctedValue: 'Meridian Office Supplies', note: 'Reviewed spelling' } as const
+        const approve = await review(vendor.id, { action: 'approve' })
+        await checkProgress(documentId, 4, 1, 0, 0)
+        const superseded = await review(vendor.id, correction)
+        let state = await checkProgress(documentId, 4, 0, 1, 0)
+        assert.equal(state.values.find(({ id }) => id === vendor.id)?.effectiveValue, correction.correctedValue)
+        const approveAgain = await review(vendor.id, { action: 'approve' })
+        state = await checkProgress(documentId, 4, 1, 0, 0)
+        const approved = state.values.find(({ id }) => id === vendor.id)
+        assert.equal(approved?.effectiveValue, vendor.value)
+        assert.deepEqual(approved?.reviews, [approveAgain, superseded, approve])
+        const originalCorrection = await review(vendor.id, correction)
+        await checkProgress(documentId, 4, 0, 1, 0)
+
+        let approvedCount = 0
+        for (const { id } of original.values.filter(({ id }) => id !== vendor.id)) {
+          await review(id, { action: 'approve' })
+          approvedCount++
+          await checkProgress(documentId, 4 - approvedCount, approvedCount, 1, 0)
+        }
+        const reviewedV1 = await detail(documentId)
+
+        const second = await uploadRevision(documentId)
+        await until(async () => (await readVersion(second.id)).status === 'extracted', 'Invoice v2 did not extract')
+        const v2 = await checkProgress(documentId, 2, 0, 0, 3)
+        assert.equal(v2.reviewableVersionId, second.id)
+        const pending = v2.values.filter(({ reviewState }) => reviewState === 'pending')
+        assert.deepEqual(pending.map(({ fieldKey }) => fieldKey), ['due_date', 'total_amount'])
+        for (const value of v2.values) {
+          const previous = reviewedV1.values.find(({ fieldKey }) => fieldKey === value.fieldKey)
+          assert.ok(previous)
+          assert.equal(value.previousValueId, previous.id)
+          assert.equal(value.previousValue?.value, previous.value)
+          assert.deepEqual(value.previousValue?.review, previous.review)
+          if (value.reviewState === 'pending') {
+            assert.notEqual(value.value, previous.value)
+            assert.equal(value.carriedOver, false)
+            assert.deepEqual(value.reviews, [])
+          } else {
+            assert.equal(value.carriedOver, true)
+            assert.equal(value.effectiveValue, previous.effectiveValue)
+            assert.equal(value.reviews.length, 1)
+            assert.equal(value.review?.carriedFromReviewId, previous.review?.id)
+          }
+        }
+        const historic = await detail(documentId, first.id)
+        assert.equal(historic.currentVersion?.id, second.id)
+        assert.equal(historic.selectedVersionId, first.id)
+        assert.deepEqual(historic.values, reviewedV1.values)
+        assert.equal((await postReview(vendor.id, { action: 'approve' })).status, 409)
+        for (const [index, { id }] of pending.entries()) {
+          await review(id, { action: 'approve' })
+          await checkProgress(documentId, 1 - index, index + 1, 0, 3)
+        }
+        const reviewedV2 = await detail(documentId)
+
+        const third = await uploadRevision(documentId)
+        await until(async () => (await readVersion(third.id)).status === 'extracted', 'Invoice v3 did not extract')
+        const v3 = await checkProgress(documentId, 0, 0, 0, 5)
+        for (const value of v3.values) {
+          const previous = reviewedV2.values.find(({ fieldKey }) => fieldKey === value.fieldKey)
+          assert.ok(previous?.review)
+          assert.equal(value.previousValueId, previous.id)
+          assert.equal(value.carriedOver, true)
+          assert.equal(value.reviews.length, 1)
+          assert.equal(value.review?.carriedFromReviewId, previous.review.id)
+        }
+        const v3Vendor = v3.values.find(({ fieldKey }) => fieldKey === 'vendor_name')
+        assert.ok(v3Vendor)
+        assert.equal(v3Vendor.effectiveValue, correction.correctedValue)
+        assert.equal(v3Vendor.review?.note, correction.note)
+        assert.equal(v3Vendor.previousValue?.review?.carriedFromReviewId, originalCorrection.id)
+
+        const { parsedText } = await readVersion(third.id)
+        assert.ok(parsedText)
+        const result = {
+          status: 'extracted' as const,
+          parsedText,
+          values: v3.values.map(({ fieldKey, value, evidenceQuote, gapReason }) => ({ fieldKey, value, evidenceQuote, gapReason })),
+        }
+        // Force a second valid claim to exercise insertion conflicts in addition to claim fencing.
+        await db.documentVersion.update({ where: { id: third.id }, data: { status: 'queued', enqueuedAt: new Date() } })
+        const replay = await claimVersion(db, third.id, 2)
+        assert.ok(replay)
+        assert.equal(await persistExtraction(db, replay, run, result), true)
+        assert.equal(await persistExtraction(db, replay, run, result), false)
+        assert.deepEqual((await checkProgress(documentId, 0, 0, 0, 5)).values, v3.values)
+
+        const fresh = await review(v3Vendor.id, { action: 'approve' })
+        const updated = (await checkProgress(documentId, 0, 1, 0, 4)).values.find(({ id }) => id === v3Vendor.id)
+        assert.equal(updated?.previousValueId, v3Vendor.previousValueId)
+        assert.equal(updated?.carriedOver, false)
+        assert.equal(updated?.effectiveValue, vendor.value)
+        assert.deepEqual(updated?.reviews, [fresh, ...v3Vendor.reviews])
+        assert.deepEqual((await detail(documentId, first.id)).values, reviewedV1.values)
+        assert.deepEqual((await detail(documentId, second.id)).values, reviewedV2.values)
+      } finally {
+        await worker.close()
+      }
+    })
+
+    await t.test('leaves an uploaded revision queued while v1 is extracting', async () => {
+      const entered = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const worker = startExtractionWorker({
+        db, redisUrl, expectedFields, logger,
+        provider: {
+          ...fakeProvider(invoiceFields),
+          async extract(prompt) {
+            if (!prompt.includes('2025-11-13')) {
+              entered.resolve()
+              await release.promise
+            }
+            return extractInvoice(prompt)
+          },
+        },
+      })
+      try {
+        await worker.ready
+        const first = await uploadInvoice()
+        await until(async () => (await readVersion(first.id)).status === 'extracting', 'Invoice v1 did not start')
+        const { documentId } = await readVersion(first.id)
+        const second = await uploadRevision(documentId)
+        const jobId = extractionJobOptions(second.id, 0).jobId
+        await until(async () => !(await queue.getJob(jobId)), 'The early v2 job did not finish')
+        const both = await checkProgress(documentId, 0, 0, 0, 0)
+        assert.equal(both.reviewableVersionId, null)
+        assert.deepEqual(both.versions.map(({ id, status }) => [id, status]), [[second.id, 'queued'], [first.id, 'extracting']])
+        assert.equal((await readVersion(second.id)).attempt, 0)
+        await entered.promise
+
+        release.resolve()
+        await until(async () => (await readVersion(second.id)).status === 'extracted', 'v2 did not extract after v1')
+        assert.equal((await readVersion(first.id)).status, 'extracted')
+        assert.equal((await readVersion(second.id)).attempt, 1)
+        const completed = await checkProgress(documentId, 5, 0, 0, 0)
+        assert.equal(completed.reviewableVersionId, second.id)
+        assert.ok(completed.values.every(({ previousValueId }) => previousValueId))
+      } finally {
+        release.resolve()
+        await worker.close()
+      }
+    })
+
+    await t.test('serializes an upload against a stale review and reopens v1 after v2 fails', async () => {
+      const failRevision = Promise.withResolvers<void>()
+      const allowRetry = Promise.withResolvers<void>()
+      let revisionCalls = 0
+      const worker = startExtractionWorker({
+        db, redisUrl, expectedFields, logger,
+        provider: {
+          ...fakeProvider(invoiceFields),
+          async extract(prompt) {
+            if (prompt.includes('2025-11-13')) {
+              revisionCalls++
+              if (revisionCalls === 1) {
+                await failRevision.promise
+                throw new Error('Fail first revision attempt')
+              }
+              await allowRetry.promise
+            }
+            return extractInvoice(prompt)
+          },
+        },
+      })
+      try {
+        await worker.ready
+        const first = await uploadInvoice()
+        await until(async () => (await readVersion(first.id)).status === 'extracted', 'Invoice v1 did not extract')
+        const { documentId } = await readVersion(first.id)
+        const v1 = await checkProgress(documentId, 5, 0, 0, 0)
+        const vendor = v1.values.find(({ fieldKey }) => fieldKey === 'vendor_name')
+        assert.ok(vendor)
+
+        // Queue the upload on a held document lock, then queue the review behind it.
+        const locked = Promise.withResolvers<void>()
+        const unlock = Promise.withResolvers<void>()
+        const hold = db.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT id FROM documents WHERE id = ${documentId} FOR UPDATE`
+          locked.resolve()
+          await unlock.promise
+        })
+        function waitForApiLocks(count: number) {
+          return until(async () => {
+            const [row] = await db.$queryRaw<{ waiting: number }[]>`
+              SELECT count(*)::int AS waiting FROM pg_stat_activity
+              WHERE wait_event_type = 'Lock' AND query LIKE '%SELECT id FROM documents WHERE id = % FOR UPDATE%'
+            `
+            return row.waiting === count
+          }, 'Requests did not contend for the same document lock')
+        }
+        let upload: ReturnType<typeof uploadRevision> | undefined
+        let staleReview: ReturnType<typeof postReview> | undefined
+        try {
+          await locked.promise
+          upload = uploadRevision(documentId)
+          await waitForApiLocks(1)
+          staleReview = postReview(vendor.id, { action: 'approve' })
+          await waitForApiLocks(2)
+        } finally {
+          unlock.resolve()
+          await hold
+          await Promise.allSettled([upload, staleReview])
+        }
+        assert.ok(upload && staleReview)
+        const second = await upload
+        assert.equal((await staleReview).status, 409)
+        assert.equal((await checkProgress(documentId, 0, 0, 0, 0)).reviewableVersionId, null)
+        assert.deepEqual((await detail(documentId, first.id)).values, v1.values)
+
+        failRevision.resolve()
+        await until(async () => (await readVersion(second.id)).status === 'failed', 'Invoice v2 did not fail')
+        const failed = await checkProgress(documentId, 0, 0, 0, 0)
+        assert.equal(failed.currentVersion?.status, 'failed')
+        assert.equal(failed.reviewableVersionId, first.id)
+        const reopened = await review(vendor.id, { action: 'correct', correctedValue: 'Updated Vendor' })
+        const historical = await detail(documentId, first.id)
+        assert.deepEqual(historical.values.find(({ id }) => id === vendor.id)?.reviews, [reopened])
+        assert.equal(historical.values.filter(({ reviewState }) => reviewState === 'pending').length, 4)
+        assert.equal(historical.values.filter(({ reviewState }) => reviewState === 'corrected').length, 1)
+        assert.equal((await checkProgress(documentId, 0, 0, 0, 0)).reviewableVersionId, first.id)
+
+        await retry(second.id)
+        assert.equal((await checkProgress(documentId, 0, 0, 0, 0)).reviewableVersionId, null)
+        assert.equal((await postReview(vendor.id, { action: 'approve' })).status, 409)
+        allowRetry.resolve()
+        await until(async () => (await readVersion(second.id)).status === 'extracted', 'Invoice v2 retry did not extract')
+        const completed = await checkProgress(documentId, 4, 0, 0, 1)
+        assert.equal(completed.reviewableVersionId, second.id)
+        const carried = completed.values.find(({ fieldKey }) => fieldKey === 'vendor_name')
+        assert.equal(carried?.effectiveValue, 'Updated Vendor')
+        assert.equal(carried.review?.carriedFromReviewId, reopened.id)
+        assert.deepEqual((await detail(documentId, first.id)).values, historical.values)
+      } finally {
+        failRevision.resolve()
+        allowRetry.resolve()
         await worker.close()
       }
     })

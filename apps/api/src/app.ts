@@ -1,4 +1,4 @@
-import { documentIdSchema, documentUploadFieldsSchema, versionIdSchema } from '@lomi/contracts'
+import { documentIdSchema, documentUploadFieldsSchema, reviewRequestSchema, versionIdSchema } from '@lomi/contracts'
 import type { DocumentUploadResponse } from '@lomi/contracts'
 import { hasPdfMagic, maxPdfBytes } from '@lomi/core'
 import type { PrismaClient } from '@lomi/db'
@@ -6,7 +6,9 @@ import express from 'express'
 import type { ErrorRequestHandler, Request, RequestHandler } from 'express'
 import multer from 'multer'
 import type { Logger } from 'pino'
-import { createDocument, createVersion, getDocument, listDocuments, retryVersion } from './documents.js'
+import {
+  createDocument, createVersion, getDocument, getDocumentProgress, listDocuments, retryVersion, reviewValue,
+} from './documents.js'
 import type { QueuedVersion } from './documents.js'
 
 const parseUpload = multer({
@@ -130,12 +132,47 @@ export function createApp({ db, documentTypes, enqueue, logger }: AppDependencie
   })
 
   app.get('/documents/:id', async (request, response) => {
-    const document = await getDocument(db, request.params.id)
+    const versionId = versionIdSchema.optional().safeParse(request.query.versionId)
+    if (!versionId.success) {
+      response.status(400).json({ error: 'Invalid version ID' })
+      return
+    }
+    const document = await getDocument(db, request.params.id, versionId.data)
     if (!document) {
-      response.status(404).json({ error: 'Document not found' })
+      response.status(404).json({ error: versionId.data ? 'Document or version not found' : 'Document not found' })
       return
     }
     response.json(document)
+  })
+
+  app.get('/documents/:id/progress', async (request, response) => {
+    const progress = await getDocumentProgress(db, request.params.id)
+    if (!progress) {
+      response.status(404).json({ error: 'Document not found' })
+      return
+    }
+    response.json(progress)
+  })
+
+  app.post('/values/:valueId/review', express.json(), async (request, response) => {
+    const id = versionIdSchema.safeParse(request.params.valueId)
+    if (!id.success) {
+      response.status(404).json({ error: 'Value not found' })
+      return
+    }
+    const body = reviewRequestSchema.safeParse(request.body)
+    if (!body.success) {
+      response.status(400).json({ error: 'Choose approve or supply a non-blank correction and optional note' })
+      return
+    }
+    const result = await reviewValue(db, id.data, body.data)
+    if (result.status === 'not_found') {
+      response.status(404).json({ error: 'Value not found' })
+    } else if (result.status === 'conflict') {
+      response.status(409).json({ error: 'This version is currently read-only' })
+    } else {
+      response.status(201).json(result.review)
+    }
   })
 
   const handleError: ErrorRequestHandler = (err, _request, response, next) => {
@@ -143,6 +180,10 @@ export function createApp({ db, documentTypes, enqueue, logger }: AppDependencie
       next(err)
     } else if (err instanceof URIError) {
       response.status(404).json({ error: 'Document not found' })
+    } else if (err?.type === 'entity.parse.failed') {
+      response.status(400).json({ error: 'Invalid JSON' })
+    } else if (err?.type === 'entity.too.large') {
+      response.status(413).json({ error: 'Review body is too large' })
     } else {
       logger.error({ err, versionId: null }, 'Request failed')
       response.status(500).json({ error: 'Internal server error' })

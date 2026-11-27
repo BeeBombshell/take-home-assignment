@@ -2,20 +2,13 @@
 drill="Redis FLUSHALL and stack restart"
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
-# TODO(Phase 5): Create the review through the review API once it is available.
 upload_invoice
 wait_for_status extracted >/dev/null
 assert_invoice_values
 reviewed_version_id=$version_id
-review_id=$(sql "
-  WITH reviewed AS (
-    UPDATE extracted_values SET review_state = 'corrected'
-    WHERE version_id = '$version_id' AND field_key = 'vendor_name'
-    RETURNING id
-  )
-  INSERT INTO reviews (value_id, action, corrected_value, note)
-  SELECT id, 'correct', 'Drill correction', 'Phase 4 durability drill' FROM reviewed
-  RETURNING id")
+value_id=$(api "/documents/$document_id" | jq -er '.values[] | select(.fieldKey == "vendor_name").id')
+review_id=$(api "/values/$value_id/review" -H 'Content-Type: application/json' \
+  --data '{"action":"correct","correctedValue":"Drill correction","note":"Phase 4 durability drill"}' | jq -er '.id')
 [[ -n $review_id ]] || die "Could not create the sample review"
 wait_for_all_terminal
 

@@ -43,7 +43,27 @@ export const documentSummarySchema = documentSchema.extend({
 
 export const documentListSchema = z.array(documentSummarySchema)
 
-export const extractedValueSchema = z.object({
+const reviewTextSchema = z.string().trim().min(1).refine((text) => !text.includes('\0'))
+
+export const reviewRequestSchema = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('approve') }),
+  z.strictObject({
+    action: z.literal('correct'),
+    correctedValue: reviewTextSchema,
+    note: z.string().refine((text) => !text.includes('\0')).optional(),
+  }),
+])
+
+export const reviewSchema = z.object({
+  id: z.uuid(),
+  action: z.enum(['approve', 'correct']),
+  correctedValue: z.string().nullable(),
+  note: z.string().nullable(),
+  carriedFromReviewId: z.uuid().nullable(),
+  createdAt: z.iso.datetime(),
+})
+
+const valueWithReviewSchema = z.object({
   id: z.uuid(),
   fieldKey: z.string(),
   value: z.string().nullable(),
@@ -52,9 +72,18 @@ export const extractedValueSchema = z.object({
   reviewState: reviewStateSchema,
   carriedOver: z.boolean(),
   previousValueId: z.uuid().nullable(),
+  effectiveValue: z.string().nullable(),
+  review: reviewSchema.nullable(),
+})
+
+export const extractedValueSchema = valueWithReviewSchema.extend({
+  reviews: z.array(reviewSchema),
+  previousValue: valueWithReviewSchema.nullable(),
 })
 
 export const documentDetailSchema = documentSummarySchema.extend({
+  reviewableVersionId: versionIdSchema.nullable(),
+  selectedVersionId: versionIdSchema.nullable(),
   versions: z.array(versionSchema),
   values: z.array(extractedValueSchema),
 })
@@ -70,6 +99,9 @@ export type DocumentSummary = z.infer<typeof documentSummarySchema>
 export type DocumentDetail = z.infer<typeof documentDetailSchema>
 export type DocumentUploadResponse = z.infer<typeof documentUploadResponseSchema>
 export type Version = z.infer<typeof versionSchema>
+export type ExtractedValue = z.infer<typeof extractedValueSchema>
+export type Review = z.infer<typeof reviewSchema>
+export type ReviewRequest = z.infer<typeof reviewRequestSchema>
 
 export const fixtureManifestSchema = z.array(z.object({
   id: documentIdSchema,
