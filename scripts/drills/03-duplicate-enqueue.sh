@@ -27,5 +27,6 @@ compose start worker
 restore_worker=false
 wait_for_status extracted >/dev/null
 assert_invoice_values
+assert_no_duplicate_values "$version_id"
 [[ $(sql "SELECT count(*) FROM extraction_runs WHERE version_id = '$version_id'") == 1 ]] || die "Expected one extraction run"
 echo "Postgres recorded one extraction run"

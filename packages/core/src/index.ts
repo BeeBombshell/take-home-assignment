@@ -3,10 +3,11 @@ export type { ExtractedField } from './evidence.js'
 export { parseExtractionOutput, responseJsonSchema } from './extraction-output.js'
 export type { ExtractionOutput, ProviderOutput } from './extraction-output.js'
 
-export function extractionJobOptions(versionId: string, attempt: number) {
+export function extractionJobOptions(versionId: string, storedAttempt: number) {
   return {
     // BullMQ ignores re-adds while a finished job with the same ID still exists.
-    jobId: `extract:${versionId}:${attempt + 1}`,
+    // Postgres keeps the last claim attempt, so use the next attempt for every enqueue.
+    jobId: `extract:${versionId}:${storedAttempt + 1}`,
     attempts: 1,
     removeOnComplete: true,
     removeOnFail: true,

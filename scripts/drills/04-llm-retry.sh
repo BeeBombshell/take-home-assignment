@@ -26,6 +26,7 @@ error=$(api "/documents/$document_id" | jq -er '.currentVersion.error | select(l
 [[ $(sql "SELECT count(*) FROM extraction_runs WHERE version_id = '$version_id' AND error IS NOT NULL AND prompt IS NOT NULL") == 1 ]] ||
   die "Expected one failed provider run with a prompt"
 failed_attempt=$(sql "SELECT attempt FROM document_versions WHERE id = '$version_id'")
+[[ $failed_attempt == 1 ]] || die "Expected the failed extraction to use attempt 1"
 echo "Attempt $failed_attempt is visibly failed: $error"
 
 compose up -d --no-deps --force-recreate --wait --wait-timeout "$timeout" worker
@@ -46,12 +47,20 @@ for pid in "${retry_pids[@]}"; do
 done
 api "/versions/$version_id/retry" -X POST | jq -e '.version.status == "queued"' >/dev/null
 queued_attempt=$(sql "SELECT attempt FROM document_versions WHERE id = '$version_id'")
-[[ $queued_attempt == "$((failed_attempt + 1))" ]] || die "Retry must increment the durable attempt exactly once"
+[[ $queued_attempt == "$failed_attempt" ]] || die "Retry changed the durable attempt before claim"
+job_id="extract:$version_id:$((queued_attempt + 1))"
+waiting=$(compose exec -T redis redis-cli LRANGE bull:extraction:wait 0 -1)
+[[ $(awk -v id="$job_id" '$0 == id { count++ } END { print count+0 }' <<<"$waiting") == 1 ]] ||
+  die "Expected one waiting retry job with ID $job_id"
+echo "Retry queued $job_id with the durable attempt still at $queued_attempt"
 compose start worker
 restore_worker=false
 
 wait_for_status extracted >/dev/null
 assert_invoice_values
 api "/versions/$version_id/retry" -X POST | jq -e '.version.status == "extracted"' >/dev/null
-[[ $(sql "SELECT count(*) FROM extraction_runs WHERE version_id = '$version_id'") == 2 ]] || die "Expected one failed run and one successful run"
-echo "Retry incremented the queued attempt to $queued_attempt and extracted successfully"
+attempts=$(sql "
+  SELECT string_agg(attempt::text || ':' || CASE WHEN error IS NULL THEN 'extracted' ELSE 'failed' END, ',' ORDER BY attempt)
+  FROM extraction_runs WHERE version_id = '$version_id'")
+[[ $attempts == "1:failed,2:extracted" ]] || die "Unexpected extraction runs: $attempts"
+echo "Extraction runs: $attempts"

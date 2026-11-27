@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { documentUploadResponseSchema } from '@lomi/contracts'
 import { extractionJobOptions } from '@lomi/core'
 import { createDatabase } from '@lomi/db'
 import { Queue } from 'bullmq'
@@ -20,7 +21,7 @@ async function until(condition: () => Promise<boolean>, message: string) {
   assert.fail(message)
 }
 
-test('Phase 3 worker on a fresh, dedicated Compose database and queue', async (t) => {
+test('Worker on a fresh, dedicated Compose database and queue', async (t) => {
   const db = createDatabase()
   const redisUrl = process.env.REDIS_URL
   assert.ok(redisUrl, 'REDIS_URL is required')
@@ -31,6 +32,7 @@ test('Phase 3 worker on a fresh, dedicated Compose database and queue', async (t
   const invoice = await readPdf('invoice-001.pdf')
   const revised = await readPdf('invoice-001.v2.pdf')
   const run = { provider: 'fake', model: 'fake', temperature: 0, prompt: 'test prompt', rawResponse: 'test response' }
+  const apiUrl = process.env.API_URL ?? 'http://api:3000'
 
   async function makeDocument(...pdfs: Uint8Array<ArrayBuffer>[]) {
     return db.document.create({
@@ -48,6 +50,24 @@ test('Phase 3 worker on a fresh, dedicated Compose database and queue', async (t
       where: { id },
       include: { extractionRuns: true, values: true },
     })
+  }
+
+  async function uploadInvoice() {
+    const form = new FormData()
+    form.set('type', 'invoice')
+    form.set('file', new Blob([invoice], { type: 'application/pdf' }), 'invoice.pdf')
+    const response = await fetch(`${apiUrl}/documents`, { method: 'POST', body: form })
+    assert.equal(response.status, 201)
+    return documentUploadResponseSchema.parse(await response.json()).version
+  }
+
+  async function retry(id: string) {
+    const response = await fetch(`${apiUrl}/versions/${id}/retry`, { method: 'POST' })
+    assert.equal(response.status, 200)
+    const { version } = documentUploadResponseSchema.parse(await response.json())
+    assert.equal(version.id, id)
+    assert.equal(version.status, 'queued')
+    assert.equal(version.error, null)
   }
 
   try {
@@ -207,6 +227,103 @@ test('Phase 3 worker on a fresh, dedicated Compose database and queue', async (t
         assert.equal(run.rawResponse, body)
       } finally {
         await worker.close()
+      }
+    })
+
+    await t.test('upload, retry and boot reconciliation enqueue the same ID from the same stored attempt after Redis loss', async () => {
+      const queued = await uploadInvoice()
+      const queuedJobId = `extract:${queued.id}:1`
+      const uploadedJob = await queue.getJob(queuedJobId)
+      assert.ok(uploadedJob)
+      assert.equal((await readVersion(queued.id)).attempt, 0)
+      await uploadedJob.remove()
+
+      // Set up the same version ID and stored attempt to compare the three producers.
+      await db.documentVersion.update({ where: { id: queued.id }, data: { status: 'failed', error: 'test failure' } })
+      await retry(queued.id)
+      assert.equal((await readVersion(queued.id)).attempt, 0)
+      assert.ok(await queue.getJob(queuedJobId))
+      const interrupted = await uploadInvoice()
+      const interruptedJobId = `extract:${interrupted.id}:1`
+      assert.ok(await queue.getJob(interruptedJobId))
+      assert.ok(await claimVersion(db, interrupted.id, 1))
+      await db.$executeRaw`UPDATE document_versions SET enqueued_at = now() - interval '6 seconds' WHERE id = ${queued.id}::uuid`
+
+      // This suite requires a disposable Redis instance. Simulate FLUSHALL on its queue database.
+      await connection.flushdb()
+      assert.equal(await queue.getJob(queuedJobId), undefined)
+      assert.equal(await queue.getJob(interruptedJobId), undefined)
+      assert.equal((await readVersion(queued.id)).status, 'queued')
+      assert.equal((await readVersion(interrupted.id)).status, 'extracting')
+
+      await queue.pause()
+      const worker = startExtractionWorker({ db, redisUrl, expectedFields, logger, provider: fakeProvider(invoiceFields) })
+      try {
+        await worker.ready
+        await until(async () => Boolean(await queue.getJob(queuedJobId))
+          && Boolean(await queue.getJob(`extract:${interrupted.id}:2`)), 'Boot did not rebuild the flushed jobs')
+        assert.equal((await readVersion(queued.id)).attempt, 0)
+        assert.equal((await readVersion(interrupted.id)).status, 'queued')
+        assert.equal((await readVersion(interrupted.id)).attempt, 1)
+        await queue.resume()
+        for (const [id, expectedAttempt] of [[queued.id, 1], [interrupted.id, 2]] as const) {
+          await until(async () => (await readVersion(id)).status === 'extracted', `Version ${id} did not recover`)
+          const recovered = await readVersion(id)
+          assert.deepEqual(recovered.extractionRuns.map(({ attempt }) => attempt), [expectedAttempt])
+          assert.equal(recovered.values.length, expectedFields.invoice.length)
+        }
+      } finally {
+        await worker.close()
+        await queue.resume()
+      }
+    })
+
+    await t.test('retry records attempts 1 and 2 and uses a fresh ID even when BullMQ retains the first job', async () => {
+      const version = await uploadInvoice()
+      const firstJob = await queue.getJob(`extract:${version.id}:1`)
+      assert.ok(firstJob)
+      await firstJob.remove()
+      // Keep the completed job to verify that it cannot block attempt 2.
+      const retained = await queue.add('extract', firstJob.data, { ...firstJob.opts, removeOnComplete: false })
+      const provider = fakeProvider(invoiceFields)
+      let fail = true
+      const worker = startExtractionWorker({
+        db, redisUrl, expectedFields, logger,
+        provider: {
+          ...provider,
+          async extract(prompt) {
+            if (fail) {
+              fail = false
+              throw new Error('Forced failure')
+            }
+            return provider.extract(prompt)
+          },
+        },
+      })
+      try {
+        await worker.ready
+        await until(async () => await retained.getState() === 'completed', 'The failed attempt did not finish')
+        const failed = await readVersion(version.id)
+        assert.equal(failed.status, 'failed')
+        assert.equal(failed.attempt, 1)
+        assert.equal(failed.error, 'Forced failure')
+
+        await queue.pause()
+        await Promise.all([retry(version.id), retry(version.id)])
+        assert.equal((await readVersion(version.id)).attempt, 1)
+        assert.ok(await queue.getJob(`extract:${version.id}:2`))
+        assert.equal(await retained.getState(), 'completed')
+        await queue.resume()
+
+        await until(async () => (await readVersion(version.id)).status === 'extracted', 'Retry did not extract')
+        const extracted = await readVersion(version.id)
+        assert.equal(extracted.attempt, 2)
+        const attempts = extracted.extractionRuns.sort((left, right) => left.attempt - right.attempt)
+          .map(({ attempt, error }) => [attempt, error])
+        assert.deepEqual(attempts, [[1, 'Forced failure'], [2, null]])
+      } finally {
+        await worker.close()
+        await queue.resume()
       }
     })
 

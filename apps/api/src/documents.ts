@@ -50,7 +50,7 @@ export async function retryVersion(db: PrismaClient, id: string) {
   const record = await db.documentVersion.updateManyAndReturn({
     where: { id, status: 'failed' },
     data: {
-      status: 'queued', attempt: { increment: 1 }, error: null, enqueuedAt: null, leaseExpiresAt: null,
+      status: 'queued', error: null, enqueuedAt: null, leaseExpiresAt: null,
     },
     select: { ...versionColumns, documentId: true, attempt: true },
   })

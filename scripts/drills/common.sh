@@ -93,3 +93,15 @@ assert_invoice_values() {
   [[ $actual == "$expected" ]] || die "Expected one value per field, got $actual"
   echo "Found one value for each of $(jq 'length' <<<"$expected") expected fields"
 }
+
+assert_no_duplicate_values() {
+  local checked_version=$1 duplicates
+  duplicates=$(sql "
+    SELECT field_key
+    FROM extracted_values
+    WHERE version_id = '$checked_version'
+    GROUP BY field_key
+    HAVING count(*) > 1")
+  [[ -z $duplicates ]] || die "Duplicate extracted_values fields for $checked_version: $duplicates"
+  echo "No duplicate extracted_values rows for $checked_version"
+}
