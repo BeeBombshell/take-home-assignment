@@ -1,3 +1,4 @@
+import { activeVersionStatuses } from '@lomi/contracts'
 import type { DocumentDetail, DocumentSummary, ExtractedValue, Review, ReviewRequest, Version } from '@lomi/contracts'
 import { countProgress, effectiveValue, reviewableVersionId } from '@lomi/core'
 import { Prisma } from '@lomi/db'
@@ -66,7 +67,9 @@ function versionResponse(version: VersionRow): Version {
   return { ...version, createdAt: version.createdAt.toISOString() }
 }
 
-function summary(document: DocumentRow, version: VersionRow | undefined, values: ProgressRow[]): DocumentSummary {
+function summary(
+  document: DocumentRow, version: VersionRow | undefined, values: ProgressRow[], hasActiveVersions: boolean,
+): DocumentSummary {
   return {
     id: document.id,
     type: document.type,
@@ -74,6 +77,7 @@ function summary(document: DocumentRow, version: VersionRow | undefined, values:
     createdAt: document.createdAt.toISOString(),
     currentVersion: version ? versionResponse(version) : null,
     status: version?.status ?? null,
+    hasActiveVersions,
     progress: countProgress(values),
   }
 }
@@ -133,6 +137,7 @@ export function listDocuments(db: PrismaClient): Promise<DocumentSummary[]> {
       orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       select: {
         ...documentColumns,
+        _count: { select: { versions: { where: { status: { in: [...activeVersionStatuses] } } } } },
         versions: {
           orderBy: { versionNo: 'desc' },
           take: 1,
@@ -140,10 +145,10 @@ export function listDocuments(db: PrismaClient): Promise<DocumentSummary[]> {
         },
       },
     })
-    return documents.map(({ versions: [current], ...document }) => {
-      if (!current) return summary(document, undefined, [])
+    return documents.map(({ versions: [current], _count, ...document }) => {
+      if (!current) return summary(document, undefined, [], false)
       const { values, ...version } = current
-      return summary(document, version, values)
+      return summary(document, version, values, _count.versions > 0)
     })
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
 }
@@ -172,7 +177,8 @@ export function getDocument(db: PrismaClient, id: string, versionId?: string): P
       ? await transaction.extractedValue.findMany({ where: { versionId: current.id }, select: progressColumns })
       : values
     return {
-      ...summary(document, current, currentValues),
+      ...summary(document, current, currentValues, versions.some(({ status }) =>
+        status === 'queued' || status === 'extracting')),
       reviewableVersionId: reviewableVersionId(versions),
       selectedVersionId: selected?.id ?? null,
       versions: versions.map(versionResponse),

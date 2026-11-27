@@ -63,6 +63,22 @@ test('Document API and web proxy on a fresh Compose project', async (t) => {
     assert.equal(compose('exec', '-T', 'redis', 'redis-cli', 'LLEN', 'bull:extraction:wait'), '0')
     assert.equal(sql('SELECT count(*) FROM document_versions WHERE enqueued_at IS NOT NULL'), '0')
   })
+
+  await t.test('parses the real seeded list and every seeded detail through the web proxy', async () => {
+    const response = await fetch(`${proxyUrl}/documents`)
+    assert.equal(response.status, 200)
+    const documents = documentListSchema.parse(await response.json())
+    assert.equal(documents.length, 3)
+    for (const document of documents) {
+      const response = await fetch(`${proxyUrl}/documents/${encodeURIComponent(document.id)}`)
+      assert.equal(response.status, 200)
+      const detail = documentDetailSchema.parse(await response.json())
+      assert.equal(detail.id, document.id)
+      assert.deepEqual(detail.currentVersion, document.currentVersion)
+      assert.equal(detail.selectedVersionId, document.currentVersion?.id)
+      assert.deepEqual(detail.versions, [document.currentVersion])
+    }
+  })
   const { currentVersion: seededInvoiceVersion } = await detail(invoiceId)
   assert.ok(seededInvoiceVersion)
 
@@ -173,6 +189,29 @@ test('Document API and web proxy on a fresh Compose project', async (t) => {
     assert.equal(entry?.status, 'extracted')
     assert.equal(entry?.currentVersion?.id, latest.id)
     assert.deepEqual(entry?.progress, expected)
+  })
+
+  await t.test('reports active versions after retrying an older failed version', async () => {
+    const original = documentUploadResponseSchema.parse(await (await upload('/documents', firstPdf, 'invoice')).json())
+    const latest = documentUploadResponseSchema.parse(await (
+      await upload(`/documents/${original.documentId}/versions`, secondPdf)
+    ).json())
+    sql(`
+      UPDATE document_versions SET status = 'failed' WHERE id = '${original.version.id}';
+      UPDATE document_versions SET status = 'extracted' WHERE id = '${latest.version.id}';
+    `)
+    async function assertActivity(active: boolean) {
+      const list = documentListSchema.parse(await (await fetch(`${baseUrl}/documents`)).json())
+      const summary = list.find(({ id }) => id === original.documentId)
+      assert.equal(summary?.status, 'extracted')
+      assert.equal(summary.hasActiveVersions, active)
+      assert.equal((await detail(original.documentId)).hasActiveVersions, active)
+    }
+    await assertActivity(false)
+    const response = await fetch(`${baseUrl}/versions/${original.version.id}/retry`, { method: 'POST' })
+    assert.equal(response.status, 200)
+    assert.equal(documentUploadResponseSchema.parse(await response.json()).version.status, 'queued')
+    await assertActivity(true)
   })
 
   await t.test('preserves the upload and logs the failure while Redis is stopped', async (outage) => {

@@ -20,6 +20,7 @@ export type DocumentTypesResponse = z.infer<typeof documentTypesResponseSchema>
 export const documentUploadFieldsSchema = z.object({ type: z.string().min(1) })
 
 export const versionStatusSchema = z.enum(['queued', 'extracting', 'extracted', 'failed'])
+export const activeVersionStatuses = ['queued', 'extracting'] as const
 const reviewStateSchema = z.enum(['pending', 'approved', 'corrected'])
 
 export const progressSchema = z.object({
@@ -47,6 +48,7 @@ const documentSchema = z.object({
 export const documentSummarySchema = documentSchema.extend({
   currentVersion: versionSchema.nullable(),
   status: versionStatusSchema.nullable(),
+  hasActiveVersions: z.boolean(),
   progress: progressSchema,
 })
 

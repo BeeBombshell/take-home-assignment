@@ -180,11 +180,20 @@ test('Worker on a fresh, dedicated Compose database and queue', async (t) => {
         await worker.ready
         const seeds = await db.documentVersion.findMany({
           where: { document: { manifestId: { not: null } } },
-          select: { id: true },
+          select: { id: true, documentId: true },
         })
         await until(async () => (await Promise.all(seeds.map(({ id }) => readVersion(id))))
           .every(({ status, extractionRuns }) => status === 'extracted' && extractionRuns.length === 1),
         'Seeded versions did not extract')
+
+        for (const { documentId, id } of seeds) {
+          const seeded = await detail(documentId)
+          assert.equal(seeded.selectedVersionId, id)
+          assert.equal(seeded.reviewableVersionId, id)
+          assert.equal(seeded.values.length, expectedFields[seeded.type].length)
+          assert.deepEqual(seeded.values.filter(({ gapReason }) => gapReason !== null).map(({ fieldKey }) => fieldKey),
+            seeded.type === 'market_report' ? ['median_household_income'] : [])
+        }
 
         const { versions: [first, next] } = await makeDocument(invoice, revised)
         const nextOptions = extractionJobOptions(next.id, next.attempt)
