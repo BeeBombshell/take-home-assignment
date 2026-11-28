@@ -62,11 +62,12 @@ export function ReviewFields({ values, canReview, saving, editingId, setEditingI
     .sort((a, b) => Number(b.reviewState === 'pending') - Number(a.reviewState === 'pending'))
     .map(({ id }, index) => [id, index])))
   const sorted = [...values].sort((a, b) => (order.get(a.id) ?? order.size) - (order.get(b.id) ?? order.size))
+  const hasPrevious = values.some(({ previousValue }) => previousValue !== null)
 
   return (
-    <section className="field-sheet" aria-label="Extracted values">
+    <section className={hasPrevious ? 'field-sheet with-previous' : 'field-sheet'} aria-label="Extracted values">
       <div className="field-grid field-head" aria-hidden="true">
-        <span>Field and value</span><span>Evidence</span><span>Previous version</span>
+        <span>Field and value</span><span>Evidence</span>{hasPrevious && <span>Previous version</span>}
       </div>
       {sorted.map((value) => {
         const state = deriveValueState(value)
@@ -94,7 +95,7 @@ export function ReviewFields({ values, canReview, saving, editingId, setEditingI
                     ? (gapLabels.get(value.gapReason) ?? value.gapReason.replace(/^missing_value: /, ''))
                     : 'No evidence quote'}</p>}
               </div>
-              <div className="field-previous">
+              {hasPrevious && <div className="field-previous">
                 {previous && <>
                   <span className="mobile-label">Previous version</span>
                   <p className="previous-value">{previous.effectiveValue ?? 'No value extracted'}</p>
@@ -103,7 +104,7 @@ export function ReviewFields({ values, canReview, saving, editingId, setEditingI
                   {previous.review?.note && <p className="secondary">Note: {previous.review.note}</p>}
                   {previous.evidenceQuote && <blockquote>{previous.evidenceQuote}</blockquote>}
                 </>}
-              </div>
+              </div>}
             </div>
             {canReview && editingId === value.id && (
               <CorrectionForm value={value} saving={saving} submit={submit} onCancel={() => setEditingId(null)} />

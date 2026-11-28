@@ -159,3 +159,7 @@ The stale-review web test reproduced a read-only notice that reported queued v2 
 ## Review UI styling refinement
 
 The review count sits below the page title at body scale. The same blue fill marks review work in the list and on pending field cards, while the detail progress totals use neutral text. The narrow list scrolls horizontally to preserve the table's column headings and alignment. Changed fields stack their previous value and review below the current field and evidence on narrow screens.
+
+## Document review layout polish
+
+The selected version reserves a previous-value column only when its data includes a previous value. Individual rows keep the existing rules for displaying that value. The segmented bar uses the same counts as the adjacent text, with each segment sized to its share of the total.

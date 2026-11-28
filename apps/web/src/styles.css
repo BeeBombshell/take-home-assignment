@@ -169,12 +169,20 @@ td > .attention {
   text-decoration: none;
 }
 .back-link:hover { text-decoration: underline; }
-.detail-header { display: flex; align-items: end; justify-content: space-between; gap: 20px; }
+.detail-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 20px; }
 .detail-header .secondary { margin-top: 6px; }
 .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.version-select { display: flex; align-items: center; gap: 8px; }
+.version-controls { justify-content: flex-end; gap: 12px; }
+.version-select { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.version-select select { min-width: 0; }
 .version-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; margin: 24px 0; }
-.progress { display: flex; flex-wrap: wrap; gap: 12px; color: var(--muted); }
+.progress { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; color: var(--muted); }
+.progress-track { display: flex; width: 96px; height: 5px; overflow: hidden; border-radius: 999px; }
+.progress-track > span { flex-basis: 0; }
+.segment-pending { background: var(--accent); }
+.segment-approved { background: var(--approved-ink); }
+.segment-corrected { background: var(--corrected-ink); }
+.segment-carriedOver { background: var(--control); }
 .notice, .upload-form {
   margin-block: 16px;
   padding: 18px 20px;
@@ -192,11 +200,12 @@ td > .attention {
 .field-sheet { display: grid; gap: 12px; --field-padding: 24px; }
 .field-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, .9fr);
+  grid-template-columns: var(--field-columns, minmax(0, 1fr) minmax(0, 2.1fr));
   gap: 24px;
 }
+.with-previous { --field-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, .9fr); }
 .field-head { padding: 0 calc(var(--field-padding) + 1px); color: var(--muted); font-size: 12px; font-weight: 650; }
-.field-head > :last-child { padding-inline-start: 17px; }
+.field-head > :nth-child(3) { padding-inline-start: 17px; }
 .field-row {
   padding: 20px var(--field-padding);
   border: 1px solid var(--border);
@@ -240,7 +249,7 @@ blockquote {
 @media (max-width: 740px) {
   .frame { width: calc(100% - 36px); }
   main.frame { padding-top: 24px; }
-  .detail-header { flex-direction: column; align-items: start; gap: 14px; }
+  .detail-header { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .field-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .field-head, .field-previous:empty { display: none; }
   .field-previous:not(:empty) {

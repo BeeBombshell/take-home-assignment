@@ -97,6 +97,9 @@ function DocumentPage({ id }: { id: string }) {
   const detail = query.data
   const selected = detail?.versions.find(({ id }) => id === detail.selectedVersionId)
   const progress = detail && countProgress(detail.values)
+  const progressCounts = progress && progressKeys.map((key) => ({
+    key, count: progress[key], label: `${progress[key]} ${progressLabels[key].toLowerCase()}`,
+  }))
   const canReview = Boolean(selected && selected.id === detail?.reviewableVersionId)
   const blockers = selected && detail?.versions.find((version) =>
     version.versionNo > selected.versionNo && versionInProgress(version))
@@ -126,7 +129,7 @@ function DocumentPage({ id }: { id: string }) {
       {detail && <>
         <div className="detail-header">
           <div><h1>{detail.title}</h1><p className="secondary">{typeLabel(detail.type)}</p></div>
-          <div className="actions">
+          <div className="actions version-controls">
             <div className="version-select">
               <label htmlFor={versionSelectId}>Version</label>
               <select id={versionSelectId} value={selected?.id ?? ''} disabled={!detail.versions.length} onChange={(event) => {
@@ -153,8 +156,15 @@ function DocumentPage({ id }: { id: string }) {
         {selected && <>
           <div className="version-summary">
             <StatusBadge status={selected.status} />
-            {selected.status === 'extracted' && progress && <div className="progress" aria-label="Selected version review progress">
-              {progressKeys.map((key) => <span key={key}>{progress[key]} {progressLabels[key].toLowerCase()}</span>)}
+            {selected.status === 'extracted' && progressCounts && <div className="progress" aria-label="Selected version review progress">
+              {progressCounts.map(({ key, label }) => <span key={key}>{label}</span>)}
+              {progressCounts.some(({ count }) => count > 0) && (
+                <div className="progress-track" role="img" aria-label={progressCounts.map(({ label }) => label).join(', ')}>
+                  {progressCounts.map(({ key, count }) => count > 0 && (
+                    <span key={key} className={`segment-${key}`} style={{ flexGrow: count }} />
+                  ))}
+                </div>
+              )}
             </div>}
           </div>
           {selected.status === 'extracted' && !canReview && <p className="notice">
