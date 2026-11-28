@@ -50,12 +50,41 @@ The reconciler runs at boot and every 15 seconds to enqueue eligible queued vers
 
 ## Decisions
 
-- **Version order.** A new upload queues behind work already in progress. A document runs one extraction at a time. The worker takes the earliest eligible queued version and lets active work finish, including when an older failed version is retried.
+### Decisions the brief left open
+
+#### Redis and Postgres consistency
+
+Postgres commits the PDF and queued status before the API attempts to enqueue the version ID in Redis. Results, reviews, and visible outcomes stay in Postgres. Keeping outcomes in Redis would lose them on `FLUSHALL`. The worker reconciles eligible queued rows at boot and every 15 seconds, reclaiming expired leases during periodic scans. A missed enqueue can wait for the next eligible scan. Boot resets all extracting leases, which assumes a single worker process. [Redis outage integration test](apps/api/test/document-flow.integration.ts) · [Lease recovery integration test](apps/worker/test/extraction.integration.ts) · [Redis flush drill](scripts/drills/02-redis-flush.sh)
+
+#### How extraction runs
+
+Inline extraction would tie upload latency to the provider. The worker runs separately, although recovery can repeat a model call interrupted before commit.
+
+- **Prompt upload.** Commit, attempt enqueue, then return `201` while extraction runs separately. [Upload with worker stopped](scripts/drills/03-duplicate-enqueue.sh) · [Timed API outage test](apps/api/test/document-flow.integration.ts)
+- **Restart recovery.** A leased Postgres claim lets the worker replace interrupted attempts. [Kill drill](scripts/drills/01-worker-kill.sh)
+- **No duplicate values.** Attempt-specific job IDs, compare-and-set claims, and a unique version/field key protect atomic writes. [Duplicate enqueue drill](scripts/drills/03-duplicate-enqueue.sh)
+- **Visible failure.** Persist `failed` and an error. Retry explicitly. [LLM retry drill](scripts/drills/04-llm-retry.sh) · [PDF failure test](apps/worker/test/extraction.integration.ts)
+- **Redis loss.** Rebuild queued work from Postgres and preserve existing outcomes. [Flush and restart drill](scripts/drills/02-redis-flush.sh)
+
+#### A new version arriving mid-extraction
+
+Accept the upload and queue it. One version per document extracts at a time. The earliest eligible queued version runs next, and carry-over uses the latest earlier extracted version. Retrying an older failure leaves any active extraction running. Rejecting the upload would make users resubmit. Superseding would risk discarding useful work and require cancellation. Queueing means a slow extraction delays its revisions. [Version handoff drill](scripts/drills/05-version-handoff.sh) · [Worker integration tests](apps/worker/test/extraction.integration.ts)
+
+#### What unchanged evidence means
+
+Carry a prior review only if the raw extracted value matches exactly and the old quote appears in the new version’s parsed text. Reviewed gaps carry when both values are null and their reasons match. Pending fields retain previous context where available. Even harmless edits can trigger re-review. Value-only or fuzzy matching could miss changes, while offsets break when text moves. “Verbatim” means an exact, case-sensitive substring after NFKC and whitespace normalization, so ligatures and line breaks can differ. A short quote can match unrelated text. [Evidence tests](packages/core/test/evidence.test.ts) · [Carry-over tests](packages/core/test/carry.test.ts) · [Two-field invoice revision test](apps/worker/test/extraction.integration.ts)
+
+#### How the UI loads data
+
+TanStack Query fetches the list and selected detail. Each query polls every two seconds while its response reports active work and refetches after local mutations. Streaming would add connection management for short jobs. Refresh-on-demand would make reviewers check for completion themselves. A terminal view can miss work started elsewhere until its next fetch. At scale, paginate the list and poll lightweight status data before considering server-sent events for many active reviewers. [Polling and review refresh tests](apps/web/test/document-review.test.tsx)
+
+### Review decisions
+
 - **Reviewability.** Only the latest extracted version is editable, and only when no later version is queued or extracting. A failed newer upload lets review resume on the earlier extracted version. Upload and review writes share a document lock.
 - **Corrections.** Approval uses the extracted value. Correction requires a replacement value and accepts an optional note. The latest review determines the effective value while the original extraction and review history remain available.
 - **Evidence and gaps.** Normalize Unicode to NFKC and collapse whitespace, then require exact, case-sensitive substring matches. The quote must occur in that version's parsed text and the value must occur in the quote. Missing values and invalid evidence become pending null values with reasons. Reviewers can approve or correct gaps. Malformed or schema-invalid responses fail the run.
-- **Carry-over.** Carry a review when the raw extracted values match exactly and the old quote still appears in the new text after normalization. Matching the quote by text survives position shifts, though a short quote can also match elsewhere. Reviewed gaps carry when both values are null and the reasons match. Changed fields return to pending with the previous value and review available.
-- **Freshness and boot.** The UI polls every two seconds while its list or detail response contains active versions and refreshes after mutations. This fits short extractions with ordinary HTTP requests. Compose starts one worker process, so worker boot resets all extracting leases on the assumption that the previous process has stopped. Periodic recovery resets expired leases only. [Decision register](DECISIONS.md)
+
+[Decision register](DECISIONS.md)
 
 ## LLM providers
 
