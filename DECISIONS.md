@@ -155,3 +155,7 @@ The list subline counts each document once if it has pending values or a failed 
 ## Phase 8 verification
 
 The stale-review web test reproduced a read-only notice that reported queued v2 as extracting. The notice now uses the blocking version's actual status, and the test checks both queued and extracting notices.
+
+## Review UI styling refinement
+
+The review count sits below the page title at body scale. The same blue fill marks review work in the list and on pending field cards, while the detail progress totals use neutral text. The narrow list scrolls horizontally to preserve the table's column headings and alignment. Changed fields stack their previous value and review below the current field and evidence on narrow screens.
