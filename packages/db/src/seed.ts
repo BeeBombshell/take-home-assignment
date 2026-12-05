@@ -7,6 +7,7 @@ import { createDatabase } from './client.js'
 
 const logger = pino({ base: { service: 'seed' } })
 
+/** Insert a queued v1 for each new manifest ID so the worker can discover it later. */
 async function seed() {
   const directory = process.env.FIXTURES_DIR ?? fileURLToPath(new URL('../../../fixtures', import.meta.url))
   const manifest = fixtureManifestSchema.parse(JSON.parse(await readFile(join(directory, 'documents.json'), 'utf8')))

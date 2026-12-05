@@ -6,29 +6,65 @@ The application turns each PDF version into a set of reviewable fields. Postgres
 
 ```mermaid
 flowchart LR
-    Web["React review UI"] -->|"Same-origin /api requests"| Proxy["Vite proxy"]
-    Proxy -->|"HTTP"| API["Express API"]
-    API -->|"Write uploads and reviews, read state"| DB[("Postgres")]
-    API -->|"Enqueue after commit"| Queue[("Redis / BullMQ")]
-    Queue -->|"Deliver version ID"| Worker["Extraction worker"]
-    Worker -->|"Claim, reconcile, persist"| DB
-    Worker -->|"Enqueue recovery and handoff"| Queue
-    Worker -->|"Send delimited text and field schema"| Provider["Anthropic / OpenAI / Gemini"]
-    Provider -->|"Structured extraction"| Worker
-    Fixtures["Fixture manifest and PDFs"] --> Seed["Compose migrate + seed"]
-    Seed -->|"Migrate and seed version 1"| DB
-    Catalog["Expected-fields catalog"] --> API
-    Catalog --> Worker
+    Browser["Browser · React and TanStack Query"]
+    Provider["Selected LLM provider · Anthropic, OpenAI, or Gemini"]
+
+    subgraph Stack["Docker Compose"]
+        Proxy["web · Vite server and /api proxy"]
+        API["api · Express routes"]
+        Seed["migrate · Prisma migrations and v1 seed"]
+        DB[("postgres · PDFs, state, values, reviews, runs")]
+        Disk[("postgres_data volume")]
+        Queue[("redis · BullMQ delivery")]
+        Fixtures["Fixture manifest and v1 PDFs"]
+        Catalog["Expected fields by document type"]
+
+        subgraph Worker["worker · extraction process"]
+            Reconcile["Reconciler · boot and every 15 s"]
+            Claim["Consumer · claim and renew lease"]
+            Extract["PDF parsing, model call, evidence checks"]
+            Commit["Atomic result and review carry-over"]
+        end
+
+        Fixtures --> Seed
+        DB -.->|"Health check gates startup"| Seed
+        Seed -->|"Migrate and insert queued v1 rows"| DB
+        Seed -.->|"Successful exit gates startup"| API
+        Seed -.->|"Successful exit gates startup"| Reconcile
+        Queue -.->|"Health check gates worker startup"| Reconcile
+        API -.->|"Health check gates web startup"| Proxy
+        DB --- Disk
+
+        Proxy -->|"Forward /api requests without prefix"| API
+        Catalog --> API
+        Catalog --> Extract
+        API -->|"Save PDF or review, queue a retry, read snapshots"| DB
+        API -->|"Best-effort enqueue after Postgres commit"| Queue
+        Reconcile -->|"Find queued rows and recover expired claims"| DB
+        Reconcile -->|"Enqueue eligible version IDs"| Queue
+        Queue -->|"Version ID payload and attempt in job ID"| Claim
+        Claim -->|"Claim eligible version, load PDF, renew lease"| DB
+        Claim --> Extract
+        Extract -->|"Validated fields or failure"| Commit
+        Commit -->|"Commit only while the attempt owns the lease"| DB
+        Commit -->|"Best-effort handoff to next queued version"| Queue
+    end
+
+    Browser -->|"Load UI, read status, upload, review, retry"| Proxy
+    Proxy -->|"Assets and API responses"| Browser
+    Extract <-->|"Delimited PDF text and schema / structured response"| Provider
 ```
+
+Solid arrows show runtime data and requests. Dashed arrows show Compose startup dependencies. The browser polls the API while work is active, and the API reads the same Postgres state the worker writes.
 
 | Workspace | Responsibility |
 | --- | --- |
-| [`apps/web`](apps/web) | Vite, React, and TanStack Query handle document uploads, status, review, and historical views. |
-| [`apps/api`](apps/api) | Express validates requests, writes durable state, and serves consistent snapshots from Postgres. |
-| [`apps/worker`](apps/worker) | BullMQ runs extraction independently of HTTP requests. The worker parses PDFs, calls providers, commits results, and reconciles the queue. |
+| [`apps/web`](apps/web/README.md) | Vite, React, and TanStack Query show status and history, and let reviewers upload revisions and review fields. |
+| [`apps/api`](apps/api/README.md) | Express validates requests, writes durable state, and serves consistent snapshots from Postgres. |
+| [`apps/worker`](apps/worker/README.md) | BullMQ runs extraction independently of HTTP requests. The worker parses PDFs, calls providers, commits results, and reconciles the queue. |
 | [`packages/core`](packages/core) | Pure evidence checks, extraction schema, review rules, and job options. |
 | [`packages/contracts`](packages/contracts) | Shared request and response schemas and types. |
-| [`packages/db`](packages/db) | Prisma client and schema, migrations, and fixture seeding. |
+| [`packages/db`](packages/db/README.md) | Prisma client and schema, migrations, and fixture seeding. |
 
 pnpm workspaces link the packages, and Turborepo runs build, test, and lint with Prisma client generation in the task graph. Compose waits for migrations and seeding before starting the API and worker. The seed is idempotent by manifest ID and writes queued fixture version 1 rows directly to Postgres. Invoice v2 stays available for manual upload. [Turbo configuration](turbo.json) · [Compose configuration](docker-compose.yml) · [Seeder](packages/db/src/seed.ts)
 
@@ -50,10 +86,16 @@ sequenceDiagram
     Q->>W: Deliver version ID and job ID
     W->>DB: Claim eligible version and read its PDF
     W->>W: Parse PDF text and build prompt
-    W->>LLM: Request structured fields and evidence
-    LLM-->>W: Return structured response
-    W->>W: Validate response schema and evidence
-    W->>DB: Commit status, run, values, and carry-over
+    alt Parsing succeeds
+        W->>LLM: Request structured fields and evidence
+        LLM-->>W: Return response or provider error
+        W->>W: Validate response schema and evidence
+    end
+    alt Valid response
+        W->>DB: Commit extracted status, run, fields, and carry-over
+    else Parse, provider, or response schema fails
+        W->>DB: Commit failed status, error, and available run diagnostics
+    end
     UI->>API: Poll document detail or list
     API->>DB: Read a consistent snapshot
     API-->>UI: Return persisted status and results
@@ -103,6 +145,26 @@ erDiagram
 [Prisma schema](packages/db/prisma/schema.prisma)
 
 ## Review, version comparison, and UI freshness
+
+```mermaid
+sequenceDiagram
+    participant UI as Review UI
+    participant API as Express API
+    participant DB as Postgres
+
+    UI->>API: POST /values/:valueId/review
+    API->>DB: Lock document and check version eligibility
+    alt Selected version is reviewable
+        API->>DB: Append review and update field state in one transaction
+        API-->>UI: 201 with saved review
+        UI->>API: Refetch document detail and list
+        API->>DB: Read effective values, history, and progress
+        API-->>UI: Updated review and progress
+    else Version became read-only
+        API-->>UI: 409 Conflict
+        UI->>API: Refetch to show the current version state
+    end
+```
 
 - **Carry-over.** Each successfully extracted version links its fields to the corresponding values in the latest earlier extracted version. A reviewed field carries when its original extracted value is exactly equal and the old evidence quote still occurs in the new version's normalized text. This survives page and text position changes. A reviewed gap carries when both values are null and the stored reasons match exactly. The worker copies the previous review action, correction, and note and links back to the source review. Fields that fail these checks start pending with their previous value and review available. For the supplied invoice, reviewing all of v1 before uploading v2 leaves `due_date` and `total_amount` pending and carries the other three reviews. [Carry-over rules](packages/core/src/carry.ts) · [Carry-over writes](apps/worker/src/extraction-store.ts)
 - **Review writes.** `POST /values/:valueId/review` appends an approval or a correction. A correction requires a non-blank replacement and accepts an optional note. The latest review determines the effective value, and the original extraction remains available. A direct review clears the carried marker and preserves history. The API checks eligibility under the same document lock used for uploads and retries. A stale write receives HTTP 409. [Review API](apps/api/src/app.ts) · [Review transaction](apps/api/src/documents.ts)

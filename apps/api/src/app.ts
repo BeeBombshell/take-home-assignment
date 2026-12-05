@@ -60,6 +60,7 @@ export function createApp({ db, expectedFields, enqueue, logger }: AppDependenci
     next()
   })
 
+  // Postgres already owns the queued version. The worker can recover it if either step here fails.
   async function enqueueVersion({ documentId, version, attempt }: QueuedVersion) {
     const log = logger.child({ versionId: version.id, documentId })
     log.info({ versionNo: version.versionNo }, 'Persisted queued document version')

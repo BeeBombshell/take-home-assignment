@@ -28,6 +28,7 @@ type ReviewProgressValue = {
   carriedOver: boolean
 }
 
+/** Count each field once, giving carried reviews their own bucket. */
 export function countProgress(values: readonly ReviewProgressValue[]) {
   const counts = { pending: 0, approved: 0, corrected: 0, carriedOver: 0 }
   for (const value of values) {

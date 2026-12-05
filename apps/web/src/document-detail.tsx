@@ -62,6 +62,7 @@ function DocumentPage({ id }: { id: string }) {
   const [uploadOpen, setUploadOpen] = useState(false)
   const submittingReview = useRef(false)
 
+  // The list and detail each show progress, so refresh both after a write.
   function refresh() {
     return Promise.all([
       client.invalidateQueries({ queryKey: documentKey(id) }),

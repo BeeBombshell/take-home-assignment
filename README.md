@@ -27,12 +27,14 @@ Without the selected key, versions visibly fail. Add the key to `.env`, run `doc
 
 ## Monorepo
 
-- [`apps/api`](apps/api) handles Express uploads, reads, reviews, and retry requests.
-- [`apps/worker`](apps/worker) consumes BullMQ jobs, parses PDFs, calls providers, and persists results. Its lifecycle is independent of HTTP requests.
-- [`apps/web`](apps/web) is the React reviewer UI. Vite proxies its same-origin API requests and TanStack Query refreshes the data.
-- [`packages/core`](packages/core) holds pure evidence, extraction-output, and review logic with no I/O. [`packages/contracts`](packages/contracts) shares API schemas and types. [`packages/db`](packages/db) owns Prisma, migrations, and seeding.
+- [API service](apps/api/README.md) handles Express uploads, reads, reviews, and retry requests.
+- [Extraction worker](apps/worker/README.md) consumes BullMQ jobs, parses PDFs, calls providers, and persists results independently of HTTP requests.
+- [Reviewer web app](apps/web/README.md) uses React and TanStack Query. Vite proxies its same-origin API requests.
+- [Database and migration service](packages/db/README.md) owns Prisma, migrations, and seeding. [`packages/core`](packages/core) holds pure evidence, extraction-output, and review logic with no I/O. [`packages/contracts`](packages/contracts) shares API schemas and types.
 
 pnpm workspaces link the packages. Turborepo runs build, test, and lint with Prisma generation wired into the task graph. [Turbo config](turbo.json)
+
+See [Architecture](ARCHITECTURE.md) for the full system diagram, extraction and review flows, recovery states, and database relationships.
 
 ## Schema
 

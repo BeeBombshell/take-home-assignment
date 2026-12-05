@@ -11,6 +11,7 @@ export class ApiError extends Error {
   }
 }
 
+/** Validate successful API responses and preserve the server's error message for the UI. */
 async function request<T>(path: string, schema: { parse: (input: unknown) => T }, options?: RequestInit) {
   const response = await fetch(`/api${path}`, options)
   const body: unknown = await response.json().catch(() => null)
@@ -34,6 +35,7 @@ export const documentsQuery = queryOptions({
   refetchInterval: ({ state }) => state.data?.some(({ hasActiveVersions }) => hasActiveVersions) ? 2_000 : false,
 })
 
+/** Cache each selected version separately and poll while any version of the document is active. */
 export function documentQuery(id: string, versionId: string | null) {
   const search = versionId ? `?${new URLSearchParams({ versionId })}` : ''
   return queryOptions({

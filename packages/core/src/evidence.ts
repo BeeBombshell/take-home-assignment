@@ -1,3 +1,4 @@
+/** Fold Unicode compatibility characters and whitespace while preserving case. */
 export function normalize(text: string): string {
   return text.normalize('NFKC').replace(/[\s\p{White_Space}]+/gu, ' ').trim()
 }
@@ -17,6 +18,7 @@ export type ExtractedField = {
   gapReason: string | null
 }
 
+/** Produce one result per expected field, with a reviewable gap for missing or unsupported values. */
 export function validateExtractedFields(
   parsedText: string,
   expectedKeys: readonly string[],

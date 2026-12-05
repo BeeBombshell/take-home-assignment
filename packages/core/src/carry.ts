@@ -4,6 +4,7 @@ import type { ExtractedField } from './evidence.js'
 type Value = Pick<ExtractedField, 'value' | 'evidenceQuote' | 'gapReason'>
 type Review = { action: 'approve' | 'correct' }
 
+/** Compare original extracted values and verify the old evidence in the new version's text. */
 export function decideCarry(
   prevValue: Value | null,
   prevReview: Review | null,
@@ -13,6 +14,7 @@ export function decideCarry(
   if (!prevValue) return { carry: false, reason: 'no_previous_value' }
   if (!prevReview) return { carry: false, reason: 'previous_value_unreviewed' }
   if (newValue.value !== prevValue.value) return { carry: false, reason: 'extracted_value_changed' }
+  // Gaps have no quote to recheck, so compare their stored reasons.
   if (prevValue.value === null) {
     return newValue.gapReason === prevValue.gapReason
       ? { carry: true, reason: 'gap_unchanged' }

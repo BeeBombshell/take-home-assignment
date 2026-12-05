@@ -6,6 +6,7 @@ import type { ExtractionProvider } from './provider.js'
 
 const maxTextLength = 80_000
 
+/** Read the PDF text layer in page order, preserving line breaks for evidence checks. */
 async function parsePdf(pdf: Uint8Array) {
   const document = await getDocumentProxy(new Uint8Array(pdf))
   try {
@@ -31,6 +32,7 @@ async function parsePdf(pdf: Uint8Array) {
 export type ExpectedField = { field: string; type: string }
 export type RunDiagnostics = { prompt: string | null; rawResponse: string | null }
 
+/** Ask the provider for fields and validate the response against the text from this PDF. */
 export async function extractPdfFields(
   pdf: Uint8Array,
   documentType: string,

@@ -25,6 +25,7 @@ const noBlockingVersion = Prisma.sql`
   )
 `
 
+/** Claim the requested attempt only when this version is next in line for its document. */
 export function claimVersion(db: PrismaClient, versionId: string, attempt: number) {
   return db.$transaction(async (tx) => {
     // A retry of an older version can arrive while a newer version is being claimed.
@@ -51,6 +52,7 @@ export function claimVersion(db: PrismaClient, versionId: string, attempt: numbe
   }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted })
 }
 
+/** Apply the same ownership check to both heartbeats and final writes. */
 function activeClaim({ id, attempt }: Pick<ClaimedVersion, 'id' | 'attempt'>) {
   return Prisma.sql`
     id = ${id}::uuid AND status = 'extracting' AND attempt = ${attempt}
@@ -72,6 +74,7 @@ type ExtractionResult =
 
 class StaleClaim extends Error {}
 
+/** Link fields to the latest earlier extraction and copy eligible reviews to newly inserted rows. */
 async function persistValues(
   tx: Prisma.TransactionClient,
   version: ClaimedVersion,
@@ -117,6 +120,7 @@ async function persistValues(
   if (reviews.length) await tx.review.createMany({ data: reviews })
 }
 
+/** Commit the terminal outcome, diagnostics, and any new values together while the lease is valid. */
 export async function persistExtraction(
   db: PrismaClient,
   version: ClaimedVersion,
@@ -172,6 +176,7 @@ export function findEligibleQueuedVersions(db: PrismaClient, versionId: string) 
   return eligibleQueuedVersions(db, Prisma.sql`id = ${versionId}::uuid`)
 }
 
+/** Recover interrupted claims, then find eligible versions ready for another enqueue attempt. */
 export async function findVersionsToReconcile(db: PrismaClient, boot: boolean) {
   // Clearing live leases on boot is safe only with the single worker process in Compose.
   const reset = await db.$queryRaw<{ id: string }[]>`

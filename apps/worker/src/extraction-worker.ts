@@ -25,6 +25,7 @@ type Dependencies = {
   logger: Logger
 }
 
+/** Reconcile before consuming jobs, then keep recovering work while the consumer runs. */
 export function startExtractionWorker({ db, redisUrl, expectedFields, provider, logger }: Dependencies) {
   const consumer = new Redis(redisUrl, { maxRetriesPerRequest: null })
   const producer = new Redis(redisUrl, {
@@ -36,6 +37,7 @@ export function startExtractionWorker({ db, redisUrl, expectedFields, provider, 
   const queue = new Queue<JobData>('extraction', { connection: producer })
   let closing = false
 
+  // Record the Redis acknowledgement only if this attempt is still queued.
   async function enqueue({ id, attempt }: QueuedAttempt) {
     try {
       if (producer.status !== 'ready') throw new Error('Redis connection is unavailable')

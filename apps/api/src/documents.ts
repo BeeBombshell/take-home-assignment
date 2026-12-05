@@ -56,6 +56,7 @@ function valueResponse({ previousValue, ...value }: DetailValueRow): ExtractedVa
   }
 }
 
+/** Serialize decisions about version numbering, extraction order, and review eligibility. */
 async function lockDocument(transaction: Prisma.TransactionClient, documentId: string) {
   const [document] = await transaction.$queryRaw<{ id: string }[]>`
     SELECT id FROM documents WHERE id = ${documentId} FOR UPDATE
@@ -92,6 +93,7 @@ async function insertVersion(transaction: Prisma.TransactionClient, documentId: 
 
 export type QueuedVersion = Awaited<ReturnType<typeof insertVersion>>
 
+/** Requeue a failed version and leave the attempt increment to the next worker claim. */
 export async function retryVersion(db: PrismaClient, id: string) {
   return db.$transaction(async (transaction) => {
     const target = await transaction.documentVersion.findUnique({ where: { id }, select: { documentId: true } })
@@ -118,6 +120,7 @@ export function createDocument(db: PrismaClient, type: string, title: string, pd
   })
 }
 
+/** Allocate the next version number and save the PDF while holding the document lock. */
 export function createVersion(db: PrismaClient, documentId: string, pdf: Buffer) {
   return db.$transaction(async (transaction) => {
     const document = await lockDocument(transaction, documentId)
@@ -153,6 +156,7 @@ export function listDocuments(db: PrismaClient): Promise<DocumentSummary[]> {
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
 }
 
+/** Read the current upload, selected version history, and progress from one database snapshot. */
 export function getDocument(db: PrismaClient, id: string, versionId?: string): Promise<DocumentDetail | null> {
   return db.$transaction(async (transaction) => {
     const row = await transaction.document.findUnique({
@@ -201,6 +205,7 @@ export async function getDocumentProgress(db: PrismaClient, id: string) {
   return document ? countProgress(document.versions[0]?.values ?? []) : null
 }
 
+/** Check eligibility under the document lock, then append a review and update the field's progress state. */
 export function reviewValue(db: PrismaClient, id: string, review: ReviewRequest) {
   return db.$transaction(async (transaction) => {
     const target = await transaction.extractedValue.findUnique({
