@@ -123,6 +123,8 @@ Live deployment was cut to focus on reproducible local setup and recovery. The U
 
 ## At 10,000 documents
 
+Document count sets the size of the review list. Versions per document, PDF size, upload bursts, and concurrent reviewers determine storage and processing load. The service guides cover their specific bottlenecks and failure modes. [API](apps/api/README.md#at-10000-documents) · [Worker and Redis](apps/worker/README.md#at-10000-documents) · [Review UI](apps/web/README.md#at-10000-documents) · [Postgres and migrations](packages/db/README.md#at-10000-documents)
+
 - Move PDFs to object storage and keep version metadata and parsed text in Postgres.
 - Measure query plans and extend indexes for recovery and reviewer queries where needed. Paginate document and version lists.
 - Run multiple workers with expired-lease recovery at boot and during reconciliation. Add provider rate limits, per-run usage and cost tracking, and a durable dead-letter state for exhausted retry policies.

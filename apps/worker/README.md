@@ -15,6 +15,21 @@ Run `pnpm --filter @lomi/worker test` after building the workspace. The [integra
 3. Commit values, gaps, carried reviews, and diagnostics together. Parsing, provider, and malformed-output failures become visible failed states that can be retried.
 4. Try to enqueue the next revision. Reconciliation runs at boot and every 15 seconds to recover missing queue work and expired leases. The immediate boot reset assumes a single worker process.
 
+## Technical decisions and trade-offs
+
+- **Redis delivers work, Postgres owns the claim.** Attempt-specific jobs, a renewable lease, and a guarded final write let the worker recover from lost jobs and reject stale results. A crash after a provider call and before commit can repeat the call and its cost.
+- **Order versions within each document.** One worker process runs up to two jobs concurrently across documents. A revision waits behind earlier active work so carry-over has a stable base, which means a slow extraction can delay that document's later versions.
+- **Validate before persisting.** Structured output and exact quote checks make missing or unsupported values visible as gaps. A matching quote can still refer to the wrong field, and minor source edits can send a field back to review.
+
+## Where it can break
+
+- Image-only PDFs have no text layer. Empty or oversized text, provider outages, and malformed output can fail a version. BullMQ allows one attempt per job, with bounded SDK retries for transient provider errors and a visible retry action after failure.
+- A new worker currently resets all extracting rows at boot. With multiple worker processes, that would invalidate healthy claims. A Redis flush can leave the queue empty while Postgres still shows a backlog.
+
+## At 10,000 documents
+
+Before adding replicas, make boot recovery respect unexpired leases. Bound reconciliation batches and coordinate scans across replicas. Scale concurrency across documents within provider rate limits. Track oldest queued version, lease expirations, provider latency and token cost, and failure rates to distinguish a backlog from a provider or parser problem.
+
 ## Where to read the code
 
 - [extraction-worker.ts](src/extraction-worker.ts) manages consumption, heartbeats, handoff, and reconciliation.

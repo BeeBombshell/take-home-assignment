@@ -23,6 +23,21 @@ Run `pnpm --filter @lomi/api test` after building the workspace. The [integratio
 
 Uploads require a PDF with a leading `%PDF-` header and a maximum size of 10 MiB. Approval uses `{"action":"approve"}`. Correction uses `{"action":"correct","correctedValue":"14 Sep 2025","note":"Display format only"}`, with an optional note.
 
+## Technical decisions and trade-offs
+
+- **Commit before enqueue.** A successful upload means the PDF and queued version are in Postgres. Redis gets a bounded, best-effort enqueue after commit. This keeps uploads available during a Redis outage, with a possible wait for reconciliation before extraction starts.
+- **Lock per document for writes.** Concurrent uploads get distinct version numbers, and a review racing an upload is checked against the current state under the same lock. Writes to one busy document can wait behind each other.
+- **Read a consistent snapshot.** The list and detail use repeatable-read transactions so progress and version metadata agree within a response. The list currently loads all documents and derives progress from the latest version's fields. The cost grows with the number of rows returned.
+
+## Where it can break
+
+- A Postgres outage blocks reads and writes. A Redis outage can leave successful uploads queued until Redis and the worker are available.
+- Uploads are buffered in memory. The 10 MiB limit bounds each file, but simultaneous uploads still add up. Repeating an upload after losing the HTTP response can create another document or version because uploads have no client idempotency key.
+
+## At 10,000 documents
+
+Start with cursor pagination for the document and version lists. Measure list latency, response size, and database time before deciding whether progress needs a stored summary. For upload bursts, move to direct object-storage uploads with a verified finalize step and an idempotency key. Keep the queued version write as the durable handoff.
+
 ## Where to read the code
 
 - [app.ts](src/app.ts) defines routes, input validation, and enqueue handling.
