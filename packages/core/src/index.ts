@@ -5,6 +5,7 @@ export type { ExtractedField } from './evidence.js'
 export { parseExtractionOutput, responseJsonSchema } from './extraction-output.js'
 export type { ExtractionOutput, ProviderOutput } from './extraction-output.js'
 
+/** Give every producer the same BullMQ job ID for a version's next attempt. */
 export function extractionJobOptions(versionId: string, storedAttempt: number) {
   return {
     // BullMQ ignores re-adds while a finished job with the same ID still exists.
@@ -19,6 +20,7 @@ export function extractionJobOptions(versionId: string, storedAttempt: number) {
 const pdfMagic = new TextEncoder().encode('%PDF-')
 export const maxPdfBytes = 10 * 1024 * 1024
 
+/** Check the leading PDF signature before the worker attempts full parsing. */
 export function hasPdfMagic(bytes: Uint8Array): boolean {
   return pdfMagic.every((byte, index) => bytes[index] === byte)
 }

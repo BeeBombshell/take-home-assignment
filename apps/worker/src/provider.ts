@@ -34,6 +34,7 @@ const adapters: Record<keyof typeof providerKeyNames, ProviderAdapter> = {
   gemini: extractWithGemini,
 }
 
+/** Accept only provider names explicitly registered in the key map. */
 function isProvider(value: string): value is keyof typeof providerKeyNames {
   return Object.hasOwn(providerKeyNames, value)
 }

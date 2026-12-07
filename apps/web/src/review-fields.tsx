@@ -36,6 +36,7 @@ function CorrectionForm({ value, saving, onCancel, submit }: {
   const [correction, setCorrection] = useState(value.effectiveValue ?? '')
   const [note, setNote] = useState('')
 
+  // Omit a blank note and keep the correction text for validation by the shared schema.
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (saving || !correction.trim()) return

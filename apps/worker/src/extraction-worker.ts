@@ -63,6 +63,7 @@ export function startExtractionWorker({ db, redisUrl, expectedFields, provider, 
     }
   }
 
+  // Jobs only suggest work. Claim the exact attempt in Postgres before parsing or calling the model.
   const worker = new Worker<JobData, 'skipped' | 'processed'>('extraction', async ({ data, id }) => {
     const attempt = Number(id?.split(':').at(-1))
     if (!Number.isSafeInteger(attempt) || attempt < 1) return 'skipped'
@@ -149,6 +150,7 @@ export function startExtractionWorker({ db, redisUrl, expectedFields, provider, 
 
   return {
     ready,
+    // Drain consumption and recovery tasks before closing their Redis connections.
     async close() {
       closing = true
       clearInterval(timer)

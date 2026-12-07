@@ -5,8 +5,8 @@ import type { DocumentSummary } from '@lomi/contracts'
 import { documentsQuery, errorMessage } from './api'
 import { attention, progressKeys, progressLabels, StatusBadge, typeLabel } from './presentation'
 
+/** Put work needing attention first on mount, then keep rows in place during polling. */
 function DocumentTable({ documents }: { documents: DocumentSummary[] }) {
-  // Put work needing attention first on mount, then keep rows in place during polling.
   const [order] = useState(() => new Map([...documents]
     .sort((a, b) => Number(Boolean(attention(b))) - Number(Boolean(attention(a))))
     .map(({ id }, index) => [id, index])))

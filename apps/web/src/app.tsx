@@ -2,6 +2,7 @@ import { Link, Route, Routes } from 'react-router'
 import { DocumentList } from './document-list'
 import { DocumentDetailPage } from './document-detail'
 
+/** Keep shared navigation mounted while switching between the list and document detail. */
 export function App() {
   return (
     <>

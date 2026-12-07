@@ -35,6 +35,7 @@ type ProgressRow = Prisma.ExtractedValueGetPayload<{ select: typeof progressColu
 type ReviewRow = Prisma.ReviewGetPayload<{ select: typeof reviewColumns }>
 type DetailValueRow = Prisma.ExtractedValueGetPayload<{ select: typeof detailValueColumns }>
 
+/** Serialize the review timestamp for both review writes and document history reads. */
 function reviewResponse(review: ReviewRow): Review {
   return { ...review, createdAt: review.createdAt.toISOString() }
 }
@@ -66,10 +67,12 @@ async function lockDocument(transaction: Prisma.TransactionClient, documentId: s
   return document
 }
 
+/** Share one version format across upload, retry, and document reads. */
 function versionResponse(version: VersionRow): Version {
   return { ...version, createdAt: version.createdAt.toISOString() }
 }
 
+/** Build the shared list and detail summary from the latest upload and its field states. */
 function summary(
   document: DocumentRow, version: VersionRow | undefined, values: ProgressRow[], hasActiveVersions: boolean,
 ): DocumentSummary {

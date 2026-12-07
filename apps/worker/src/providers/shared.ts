@@ -26,10 +26,12 @@ export class ProviderError extends Error {
   }
 }
 
+/** Remove both literal and JSON-escaped forms of the credential from diagnostics. */
 export function redactSecret(message: string, secret: string) {
   return message.replaceAll(secret, '[redacted]').replaceAll(JSON.stringify(secret).slice(1, -1), '[redacted]')
 }
 
+/** Check the raw HTTP body when the SDK fails without returning parsed output. */
 function isMalformedJson(body: string) {
   try {
     JSON.parse(body)
@@ -57,6 +59,7 @@ export async function callProvider(
       reject(new Error('LLM extraction timed out after 75 seconds'))
     }, timeoutMs)
   })
+  // Keep the SDK's own abort signal and the shared deadline active on every request.
   const fetch: typeof globalThis.fetch = async (input, init) => {
     deadline.signal.throwIfAborted()
     if (exchangeFailed) throw new Error('LLM connection failed')

@@ -8,14 +8,17 @@ import { ApiError, documentKey, documentQuery, documentsKey, errorMessage, retry
 import { progressKeys, progressLabels, StatusBadge, statusLabels, typeLabel } from './presentation'
 import { ReviewFields } from './review-fields'
 
+/** Build a link that selects a version on the current document route. */
 function versionSearch(id: string) {
   return `?${new URLSearchParams({ versionId: id })}`
 }
 
+/** Treat queued and extracting versions as active when checking review blockers. */
 function versionInProgress(version: Version) {
   return version.status === 'queued' || version.status === 'extracting'
 }
 
+/** Identify both the active version and the earlier version it makes read-only. */
 function readOnlyNotice(active: Version, earlier: Version) {
   return `v${active.versionNo} is ${active.status}; v${earlier.versionNo} is read-only`
 }
@@ -114,6 +117,7 @@ function DocumentPage({ id }: { id: string }) {
     review.mutate({ id, review: request })
   }
 
+  // Keep the file input's field name and let the mutation send it without navigating away.
   function sendUpload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!upload.isPending) upload.mutate(new FormData(event.currentTarget))
@@ -187,6 +191,7 @@ function DocumentPage({ id }: { id: string }) {
   )
 }
 
+/** Reset document-specific form state when navigation changes the document ID. */
 export function DocumentDetailPage() {
   const { id } = useParams()
   return id ? <DocumentPage key={id} id={id} /> : null

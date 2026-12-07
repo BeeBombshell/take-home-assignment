@@ -15,6 +15,7 @@ const parseUpload = multer({
   limits: { fileSize: maxPdfBytes + 1, files: 1, fields: 1 },
 }).single('file')
 
+/** Reject oversized files separately from malformed multipart requests. */
 const upload: RequestHandler<{ id: string }> = (request, response, next) => {
   parseUpload(request, response, (err: unknown) => {
     const oversized = (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE')
@@ -186,6 +187,7 @@ export function createApp({ db, expectedFields, enqueue, logger }: AppDependenci
     }
   })
 
+  // Return readable validation errors and log unexpected failures without exposing internal details.
   const handleError: ErrorRequestHandler = (err, _request, response, next) => {
     if (response.headersSent) {
       next(err)

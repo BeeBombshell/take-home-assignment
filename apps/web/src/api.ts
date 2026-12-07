@@ -22,13 +22,16 @@ async function request<T>(path: string, schema: { parse: (input: unknown) => T }
   return schema.parse(body)
 }
 
+/** Show API validation messages and use a generic message for network or parsing errors. */
 export function errorMessage(error: unknown) {
   return error instanceof ApiError ? error.message : 'Could not complete the request. Try again.'
 }
 
 export const documentsKey = ['documents'] as const
+/** Use a common key prefix so a write can invalidate every cached version of a document. */
 export const documentKey = (id: string) => ['document', id] as const
 
+/** Poll the list while any document has a version waiting for extraction or in progress. */
 export const documentsQuery = queryOptions({
   queryKey: documentsKey,
   queryFn: ({ signal }) => request('/documents', documentListSchema, { signal }),
@@ -45,6 +48,7 @@ export function documentQuery(id: string, versionId: string | null) {
   })
 }
 
+/** Validate the approval or correction payload before posting it as JSON. */
 export function submitReview({ id, review }: { id: string; review: ReviewRequest }) {
   return request(`/values/${encodeURIComponent(id)}/review`, reviewSchema, {
     method: 'POST',
@@ -53,10 +57,12 @@ export function submitReview({ id, review }: { id: string; review: ReviewRequest
   })
 }
 
+/** Send a revision as multipart form data, letting the browser set its boundary. */
 export function uploadVersion(id: string, body: FormData) {
   return request(`/documents/${encodeURIComponent(id)}/versions`, documentUploadResponseSchema, { method: 'POST', body })
 }
 
+/** Retry the selected extraction version by its version ID. */
 export function retryVersion(id: string) {
   return request(`/versions/${encodeURIComponent(id)}/retry`, documentUploadResponseSchema, { method: 'POST' })
 }

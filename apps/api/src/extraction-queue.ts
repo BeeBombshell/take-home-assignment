@@ -19,6 +19,7 @@ export function createExtractionQueue(redisUrl: string) {
   queue.on('error', () => {})
 
   return {
+    // A timeout can occur before Redis is ready. In that case, leave the work to reconciliation.
     async enqueue(versionId: string, attempt: number) {
       let timeout: ReturnType<typeof setTimeout> | undefined
       let timedOut = false
@@ -29,6 +30,7 @@ export function createExtractionQueue(redisUrl: string) {
             reject(new Error('Redis enqueue timed out'))
           }, enqueueTimeoutMs)
         })
+        // Skip a late enqueue if the deadline passed during connection setup.
         const enqueue = async () => {
           if (connection.status === 'reconnecting' || connection.status === 'close' || connection.status === 'end') {
             throw new Error('Redis connection is unavailable')
@@ -43,6 +45,7 @@ export function createExtractionQueue(redisUrl: string) {
         clearTimeout(timeout)
       }
     },
+    // Disconnect Redis to release pending readiness waits during shutdown.
     async close() {
       connection.disconnect()
       await queue.close()

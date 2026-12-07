@@ -165,6 +165,7 @@ export async function persistExtraction(
 
 export type QueuedAttempt = { id: string; attempt: number }
 
+/** Share the claim's version-order rule between targeted rechecks and periodic recovery. */
 function eligibleQueuedVersions(db: PrismaClient, filter: Prisma.Sql) {
   return db.$queryRaw<QueuedAttempt[]>`
     SELECT id, attempt
