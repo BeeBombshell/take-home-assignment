@@ -30,7 +30,9 @@ Without the selected key, versions visibly fail. Add the key to `.env`, run `doc
 - [API service](apps/api/README.md) handles Express uploads, reads, reviews, and retry requests.
 - [Extraction worker](apps/worker/README.md) consumes BullMQ jobs, parses PDFs, calls providers, and persists results independently of HTTP requests.
 - [Reviewer web app](apps/web/README.md) uses React and TanStack Query. Vite proxies its same-origin API requests.
-- [Database and migration service](packages/db/README.md) owns Prisma, migrations, and seeding. [`packages/core`](packages/core) holds pure evidence, extraction-output, and review logic with no I/O. [`packages/contracts`](packages/contracts) shares API schemas and types.
+- [Database and migration service](packages/db/README.md) owns Prisma, migrations, and seeding.
+- [Core](packages/core/README.md) holds pure evidence, extraction-output, and review logic.
+- [Contracts](packages/contracts/README.md) shares API schemas, types, and fixture validation.
 
 pnpm workspaces link the packages. Turborepo runs build, test, and lint with Prisma generation wired into the task graph. [Turbo config](turbo.json)
 
@@ -41,6 +43,21 @@ See [Architecture](ARCHITECTURE.md) for the full system diagram, extraction and 
 A document owns numbered versions. Each version stores its PDF bytes, parsed text when extraction succeeds, status, and error. It owns one value row per expected field on successful extraction and a run row per committed attempt. Runs record provider, model, outcome, prompt, and raw response when available.
 
 A value owns append-only reviews. Its previous-value link points to the same field in the latest earlier extracted version, when available. A carried review copies the prior action, correction, and note and links back to that review. The version picker shows historical values and review states. The document detail API returns the selected version's full review history. [Prisma schema](packages/db/prisma/schema.prisma)
+
+### Postgres indexes
+
+The schema has 12 B-tree indexes, including six primary-key indexes on `id`. The primary keys enforce row identity and support direct lookups and joins. Prisma's migration history accounts for one of the six.
+
+| Table | Indexed columns | Why it exists |
+| --- | --- | --- |
+| `documents` | Unique `(manifest_id)` | Lets fixture seeding skip a manifest ID that already exists. |
+| `document_versions` | Unique `(document_id, version_no)` | Prevents duplicate version numbers for a document and supports reading its versions in order. |
+| `document_versions` | Partial `(status)` for `queued` and `extracting` | Gives the worker an index over active versions for reconciliation. Queue age and lease expiry are checked separately. |
+| `extracted_values` | Unique `(version_id, field_key)` | Enforces one row per field per version across retries and supports reading a version's values in field order. |
+| `extraction_runs` | Unique `(version_id, attempt)` | Enforces one run per numbered attempt and supports finding runs by version. |
+| `reviews` | `(value_id, created_at)` | Supports fetching review history and finding the latest review for each value. |
+
+[SQL migrations](packages/db/prisma/migrations/) include the partial recovery index.
 
 ## Redis and Postgres
 
