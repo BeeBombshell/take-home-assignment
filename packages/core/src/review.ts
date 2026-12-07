@@ -7,6 +7,7 @@ export function reviewableVersionId(newestFirst: readonly Version[]) {
   return candidate?.status === 'extracted' ? candidate.id : null
 }
 
+/** Show the latest correction when present. An approval uses the original extracted value. */
 export function effectiveValue(extractedValue: string | null, latestReview: Review | undefined) {
   return latestReview?.action === 'correct' ? latestReview.correctedValue : extractedValue
 }

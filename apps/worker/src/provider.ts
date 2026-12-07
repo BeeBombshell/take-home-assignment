@@ -19,6 +19,7 @@ export const providerKeyNames = {
   gemini: 'GEMINI_API_KEY',
 } as const
 
+/** Remove any configured provider credential before logging configuration text. */
 export function redactProviderKeys(message: string, env: NodeJS.ProcessEnv) {
   for (const keyName of Object.values(providerKeyNames)) {
     const key = env[keyName]?.trim()
@@ -37,6 +38,7 @@ function isProvider(value: string): value is keyof typeof providerKeyNames {
   return Object.hasOwn(providerKeyNames, value)
 }
 
+/** Validate settings while retaining provider metadata for successful and failed runs. */
 export function readProviderConfiguration(env: NodeJS.ProcessEnv):
   | { metadata: ProviderMetadata; error: string }
   | { metadata: ProviderMetadata; settings: ProviderSettings; adapter: ProviderAdapter } {
@@ -69,6 +71,7 @@ export function readProviderConfiguration(env: NodeJS.ProcessEnv):
   return { metadata, settings: { apiKey, model, temperature, maxOutputTokens }, adapter: adapters[provider] }
 }
 
+/** Defer configuration errors until extraction so the worker can record a visible failed run. */
 export function createExtractionProvider(
   configuration: ReturnType<typeof readProviderConfiguration>,
   fetch: typeof globalThis.fetch = globalThis.fetch,

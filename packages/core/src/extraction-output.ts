@@ -17,6 +17,7 @@ const { $schema, ...responseJsonSchema } = z.toJSONSchema(extractionOutput, { re
 void $schema
 export { responseJsonSchema }
 
+/** Validate provider JSON text and tool payloads against the same field schema. */
 export function parseExtractionOutput(output: ProviderOutput): ExtractionOutput {
   let input: unknown
   if (output.kind === 'json') {

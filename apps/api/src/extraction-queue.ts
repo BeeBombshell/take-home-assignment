@@ -4,6 +4,7 @@ import { Redis } from 'ioredis'
 
 const enqueueTimeoutMs = 1_500
 
+/** Create the API's enqueue-only Redis client with a deadline for each handoff. */
 export function createExtractionQueue(redisUrl: string) {
   const connection = new Redis(redisUrl, {
     enableOfflineQueue: false,

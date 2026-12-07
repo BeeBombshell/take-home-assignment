@@ -9,6 +9,7 @@ import { createExtractionQueue } from './extraction-queue.js'
 
 const logger = pino({ base: { service: 'api' } })
 
+/** Load the field catalog, connect the API dependencies, and start the HTTP listener. */
 async function start() {
   const directory = process.env.FIXTURES_DIR ?? fileURLToPath(new URL('../../../fixtures', import.meta.url))
   const expectedFields = expectedFieldsSchema.parse(JSON.parse(await readFile(join(directory, 'expected-fields.json'), 'utf8')))
@@ -22,6 +23,7 @@ async function start() {
   })
   const server = app.listen(Number(process.env.PORT ?? 3000), '0.0.0.0')
 
+  // Let open requests finish before disconnecting their database and queue clients.
   function shutdown() {
     server.close(async () => {
       await Promise.all([db.$disconnect(), queue.close()])

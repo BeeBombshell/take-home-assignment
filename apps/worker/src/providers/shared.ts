@@ -39,6 +39,7 @@ function isMalformedJson(body: string) {
   }
 }
 
+/** Bound the full provider call, capture a redacted HTTP response, and normalize errors across SDKs. */
 export async function callProvider(
   adapter: ProviderAdapter,
   settings: ProviderSettings,

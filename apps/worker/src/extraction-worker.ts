@@ -51,6 +51,7 @@ export function startExtractionWorker({ db, redisUrl, expectedFields, provider, 
     }
   }
 
+  // A skipped job can become eligible while its predecessor is finishing.
   async function discoverEligible(versionId: string) {
     try {
       for (const queued of await findEligibleQueuedVersions(db, versionId)) {
@@ -124,6 +125,7 @@ export function startExtractionWorker({ db, redisUrl, expectedFields, provider, 
     void discovery.finally(() => discoveries.delete(discovery))
   })
 
+  // Read the durable queue state so recovery also works after Redis loses its jobs.
   async function reconcile(boot: boolean) {
     for (const version of await findVersionsToReconcile(db, boot)) {
       if (closing) return

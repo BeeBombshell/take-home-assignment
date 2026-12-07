@@ -4,6 +4,7 @@ import { responseJsonSchema } from '@lomi/core'
 import { maxRetries, ProviderError, retryableStatuses, timeoutMs } from './shared.js'
 import type { ProviderAdapter } from './shared.js'
 
+/** Set a low thinking level or budget for the Gemini model families that use these options. */
 function thinkingConfig(model: string): ThinkingConfig | undefined {
   if (/^(?:models\/)?gemini-3/u.test(model)) {
     return { thinkingLevel: model.includes('flash') ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW }
@@ -13,6 +14,7 @@ function thinkingConfig(model: string): ThinkingConfig | undefined {
   }
 }
 
+/** Request schema-shaped JSON and collect the first candidate's non-thought text. */
 export const extractWithGemini: ProviderAdapter = async ({
   apiKey, model, temperature, maxOutputTokens, prompt, fetch, signal,
 }) => {

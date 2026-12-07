@@ -20,6 +20,7 @@ function readOnlyNotice(active: Version, earlier: Version) {
   return `v${active.versionNo} is ${active.status}; v${earlier.versionNo} is read-only`
 }
 
+/** Show extraction status, retry controls, and a link to another version when available. */
 function VersionPanel({ detail, selected, retrying, onRetry }: {
   detail: DocumentDetail
   selected: Version
@@ -53,6 +54,7 @@ function VersionPanel({ detail, selected, retrying, onRetry }: {
   return detail.values.length ? null : <p className="notice">This version has no extracted values.</p>
 }
 
+/** Keep the selected version in the URL and coordinate uploads, retries, and reviews. */
 function DocumentPage({ id }: { id: string }) {
   const [params, setParams] = useSearchParams()
   const client = useQueryClient()
@@ -105,6 +107,7 @@ function DocumentPage({ id }: { id: string }) {
   const blockers = selected && detail?.versions.find((version) =>
     version.versionNo > selected.versionNo && versionInProgress(version))
 
+  // The ref guards a second click before React renders the mutation's pending state.
   function saveReview(id: string, request: ReviewRequest) {
     if (!canReview || mutationPending || submittingReview.current) return
     submittingReview.current = true

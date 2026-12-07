@@ -3,6 +3,7 @@ import { responseJsonSchema } from '@lomi/core'
 import { maxRetries, ProviderError, schemaName, timeoutMs } from './shared.js'
 import type { ProviderAdapter } from './shared.js'
 
+/** Force the extraction tool and return its structured input for shared validation. */
 export const extractWithAnthropic: ProviderAdapter = async ({
   apiKey, model, temperature, maxOutputTokens, prompt, fetch, signal,
 }) => {

@@ -1,5 +1,6 @@
 import { createServer } from 'node:http'
 
+/** Serve a process health check independently of individual extraction outcomes. */
 export function createHealthServer() {
   return createServer((request, response) => {
     if (request.method === 'GET' && request.url === '/health') {

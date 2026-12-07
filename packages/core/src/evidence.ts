@@ -3,6 +3,7 @@ export function normalize(text: string): string {
   return text.normalize('NFKC').replace(/[\s\p{White_Space}]+/gu, ' ').trim()
 }
 
+/** Require a non-empty, case-sensitive quote match after Unicode and whitespace normalization. */
 export function validateEvidence(parsedText: string, quote: string):
   { ok: true } | { ok: false; reason: 'missing_evidence' | 'evidence_not_in_text' } {
   const normalizedQuote = normalize(quote)

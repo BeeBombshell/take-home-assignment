@@ -60,6 +60,7 @@ function activeClaim({ id, attempt }: Pick<ClaimedVersion, 'id' | 'attempt'>) {
   `
 }
 
+/** Extend the lease only if the same attempt still owns it and it has yet to expire. */
 export function renewLease(db: PrismaClient, version: ClaimedVersion) {
   return db.$executeRaw`
     UPDATE document_versions
@@ -172,6 +173,7 @@ function eligibleQueuedVersions(db: PrismaClient, filter: Prisma.Sql) {
   `
 }
 
+/** Recheck whether a specific version can run after its earlier job was skipped. */
 export function findEligibleQueuedVersions(db: PrismaClient, versionId: string) {
   return eligibleQueuedVersions(db, Prisma.sql`id = ${versionId}::uuid`)
 }
@@ -195,6 +197,7 @@ export async function findVersionsToReconcile(db: PrismaClient, boot: boolean) {
   )`)
 }
 
+/** Pick the earliest queued revision for handoff. The claim rechecks eligibility when it runs. */
 export function findNextQueuedVersion(db: PrismaClient, documentId: string) {
   return db.documentVersion.findFirst({
     where: { documentId, status: 'queued' },

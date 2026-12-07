@@ -54,6 +54,7 @@ export async function extractPdfFields(
   }
 }
 
+/** Describe the expected fields and delimit the untrusted PDF text with a per-prompt marker. */
 function buildExtractionPrompt(parsedText: string, documentType: string, expectedFields: readonly ExpectedField[]) {
   const boundary = `DOCUMENT_${randomUUID()}`
   return [

@@ -29,6 +29,7 @@ const upload: RequestHandler<{ id: string }> = (request, response, next) => {
   })
 }
 
+/** Check the PDF signature at intake. The worker checks whether the file can be parsed. */
 function uploadedPdf(request: Request) {
   if (!request.file || !hasPdfMagic(request.file.buffer)) return null
   return request.file
@@ -41,6 +42,7 @@ type AppDependencies = {
   logger: Logger
 }
 
+/** Register upload, status, retry, and review routes with injectable dependencies. */
 export function createApp({ db, expectedFields, enqueue, logger }: AppDependencies) {
   const app = express()
   const documentTypes: DocumentTypesResponse = Object.entries(expectedFields).map(([key, fields]) => ({

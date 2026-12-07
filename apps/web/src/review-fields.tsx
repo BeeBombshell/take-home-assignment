@@ -26,6 +26,7 @@ type ReviewFieldsProps = {
   submit: (id: string, review: ReviewRequest) => void
 }
 
+/** Start from the current effective value and submit a non-blank correction with an optional note. */
 function CorrectionForm({ value, saving, onCancel, submit }: {
   value: ExtractedValue
   saving: boolean
@@ -57,7 +58,9 @@ function CorrectionForm({ value, saving, onCancel, submit }: {
   )
 }
 
+/** Render current evidence and show previous-version context for pending fields. */
 export function ReviewFields({ values, canReview, saving, editingId, setEditingId, submit }: ReviewFieldsProps) {
+  // Keep rows from jumping when a review saves and progress refreshes.
   const [order] = useState(() => new Map([...values]
     .sort((a, b) => Number(b.reviewState === 'pending') - Number(a.reviewState === 'pending'))
     .map(({ id }, index) => [id, index])))

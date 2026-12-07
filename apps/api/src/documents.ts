@@ -39,6 +39,7 @@ function reviewResponse(review: ReviewRow): Review {
   return { ...review, createdAt: review.createdAt.toISOString() }
 }
 
+/** Use the first (newest) review to derive the effective value without changing the extraction. */
 function valueWithReview({ reviews, ...value }: NonNullable<DetailValueRow['previousValue']>) {
   const [latest] = reviews
   return {
@@ -48,6 +49,7 @@ function valueWithReview({ reviews, ...value }: NonNullable<DetailValueRow['prev
   }
 }
 
+/** Include this value's review history and the previous version's latest review for comparison. */
 function valueResponse({ previousValue, ...value }: DetailValueRow): ExtractedValue {
   return {
     ...valueWithReview(value),
@@ -83,6 +85,7 @@ function summary(
   }
 }
 
+/** Store the PDF and initial queue state together for both first and subsequent versions. */
 async function insertVersion(transaction: Prisma.TransactionClient, documentId: string, versionNo: number, pdf: Buffer) {
   const { attempt, ...record } = await transaction.documentVersion.create({
     data: { documentId, versionNo, pdf: new Uint8Array(pdf), status: 'queued' },
@@ -113,6 +116,7 @@ export async function retryVersion(db: PrismaClient, id: string) {
   }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted })
 }
 
+/** Create the document and its first queued version in the same transaction. */
 export function createDocument(db: PrismaClient, type: string, title: string, pdf: Buffer) {
   return db.$transaction(async (transaction) => {
     const { id } = await transaction.document.create({ data: { type, title }, select: { id: true } })
@@ -134,6 +138,7 @@ export function createVersion(db: PrismaClient, documentId: string, pdf: Buffer)
   }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted })
 }
 
+/** Summarize the latest upload and flag active work across all versions, including older retries. */
 export function listDocuments(db: PrismaClient): Promise<DocumentSummary[]> {
   return db.$transaction(async (transaction) => {
     const documents = await transaction.document.findMany({
@@ -191,6 +196,7 @@ export function getDocument(db: PrismaClient, id: string, versionId?: string): P
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
 }
 
+/** Count fields on the latest upload, which has no saved values until extraction succeeds. */
 export async function getDocumentProgress(db: PrismaClient, id: string) {
   const [document] = await db.$transaction([db.document.findUnique({
     where: { id },

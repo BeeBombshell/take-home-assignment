@@ -120,6 +120,7 @@ type ValueForState = Pick<ExtractedValue, 'carriedOver' | 'reviewState' | 'gapRe
   previousValue: Pick<NonNullable<ExtractedValue['previousValue']>, 'review'> | null
 }
 
+/** Pick one display badge, giving carry-over and completed reviews priority over pending states. */
 export function deriveValueState(value: ValueForState): ValueState {
   if (value.carriedOver) return 'carried'
   if (value.reviewState !== 'pending') return value.reviewState

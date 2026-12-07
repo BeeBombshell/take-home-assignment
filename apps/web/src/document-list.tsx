@@ -6,6 +6,7 @@ import { documentsQuery, errorMessage } from './api'
 import { attention, progressKeys, progressLabels, StatusBadge, typeLabel } from './presentation'
 
 function DocumentTable({ documents }: { documents: DocumentSummary[] }) {
+  // Put work needing attention first on mount, then keep rows in place during polling.
   const [order] = useState(() => new Map([...documents]
     .sort((a, b) => Number(Boolean(attention(b))) - Number(Boolean(attention(a))))
     .map(({ id }, index) => [id, index])))
@@ -50,6 +51,7 @@ function DocumentTable({ documents }: { documents: DocumentSummary[] }) {
   )
 }
 
+/** Fetch the document queue and show how many documents need review or a retry. */
 export function DocumentList() {
   const query = useQuery(documentsQuery)
   const needsReview = query.data?.filter(attention).length

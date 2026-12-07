@@ -8,6 +8,7 @@ import { createExtractionProvider, readProviderConfiguration, redactProviderKeys
 
 const logger = pino({ base: { service: 'worker' } })
 
+/** Configure extraction and wait for startup reconciliation before exposing health. */
 async function start() {
   const directory = process.env.FIXTURES_DIR ?? fileURLToPath(new URL('../../../fixtures', import.meta.url))
   const expectedFields = await loadExpectedFields(directory)
@@ -29,6 +30,7 @@ async function start() {
   }
   const server = createHealthServer().listen(Number(process.env.PORT ?? 3002), '0.0.0.0')
 
+  // Stop the consumer before disconnecting Postgres so active jobs can finish their writes.
   function shutdown() {
     server.close()
     void extraction.close().then(() => db.$disconnect()).catch((err: unknown) => {

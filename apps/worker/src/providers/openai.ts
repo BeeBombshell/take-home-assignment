@@ -3,6 +3,7 @@ import { responseJsonSchema } from '@lomi/core'
 import { maxRetries, ProviderError, schemaName, timeoutMs } from './shared.js'
 import type { ProviderAdapter } from './shared.js'
 
+/** Request strict schema output and return the first completion's JSON text for validation. */
 export const extractWithOpenAI: ProviderAdapter = async ({
   apiKey, model, temperature, maxOutputTokens, prompt, fetch, signal,
 }) => {
